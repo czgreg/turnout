@@ -439,6 +439,12 @@ type NodeConfig struct {
 	Return ReturnConfig `yaml:"return"`
 }
 
+// DefaultReturnMTU caps the default return route MTU (and TCP advmss = MTU-40)
+// so outbound traffic stays below common enterprise/tunnel path MTUs (PPPoE
+// 1492, VXLAN/SD-WAN 1450, GRE/L2TP 1440, WireGuard 1420) when upstream drops
+// ICMP Fragmentation Needed packets.
+const DefaultReturnMTU = 1400
+
 // ReturnConfig pins the return path for traffic that the classifier sends
 // DIRECT. Under the chosen design (see PLAN.md P2, "方案 B") this is the
 // whole mechanism: mihomo re-originates a DIRECT flow from this host, and
@@ -461,6 +467,20 @@ type ReturnConfig struct {
 	// PBR rule; set it only if the host has multiple paths to GatewayIP and
 	// you need to force one.
 	Iface string `yaml:"iface,omitempty"`
+
+	// MTU caps the IP MTU (and TCP advmss = MTU-40) on the default return
+	// route. nil defaults to DefaultReturnMTU (1400); 0 disables route-level
+	// MTU/MSS capping.
+	MTU *int `yaml:"mtu,omitempty"`
+}
+
+// EffectiveMTU returns the configured return route MTU, defaulting to
+// DefaultReturnMTU when omitted. 0 means disabled.
+func (r ReturnConfig) EffectiveMTU() int {
+	if r.MTU == nil {
+		return DefaultReturnMTU
+	}
+	return *r.MTU
 }
 
 // A note on the bool fields in this block: yaml.v3 decodes an absent key as
@@ -1509,7 +1529,21 @@ func Load(path string) (*Config, error) {
 	if err := c.validateXBorderLog(); err != nil {
 		return nil, err
 	}
+	if err := c.validateReturnMTU(); err != nil {
+		return nil, err
+	}
 	return &c, nil
+}
+
+func (c *Config) validateReturnMTU() error {
+	if c.Node.Return.MTU == nil {
+		return nil
+	}
+	m := *c.Node.Return.MTU
+	if m != 0 && (m < 576 || m > 9000) {
+		return fmt.Errorf("node.return.mtu must be 0 (disabled) or between 576 and 9000, got %d", m)
+	}
+	return nil
 }
 
 func (c *Config) applyDefaults() {

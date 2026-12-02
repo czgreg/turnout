@@ -96,6 +96,12 @@ const (
 	// traffic falls through, the post-TPROXY lookup hands it to the default
 	// route, and it is given back to the firewall. Every other check passes.
 	CheckChainRules = "tproxy_rules"
+	// CheckTCPMTUProbing asserts RFC 4821 PLPMTUD (`net.ipv4.tcp_mtu_probing`)
+	// is enabled so outbound TCP flows recover from upstream path-MTU black holes.
+	CheckTCPMTUProbing = "tcp_mtu_probing"
+	// CheckReturnRouteMTU asserts the default return route carries the configured
+	// mtu and advmss so oversized TCP/UDP packets stay below upstream tunnel MTUs.
+	CheckReturnRouteMTU = "return_route_mtu"
 )
 
 // CheckResult is one assertion's outcome.
@@ -129,6 +135,12 @@ type Asserter struct {
 	// that behaviour until the next turnout-nft restart.
 	dnsHijack bool
 
+	// Outbound PMTUD black-hole guard (optional, enabled via ConfigureOutboundMTU).
+	pmtudGuard    bool
+	returnGateway string
+	returnIface   string
+	returnMTU     int
+
 	// Emit reports a check transition to the operator. Non-nil in
 	// production (wired to notify.Notifier); nil-safe for tests.
 	Emit func(subject, body string, urgent bool)
@@ -161,6 +173,17 @@ func NewAsserter(clientSubnet, ingressIface string, tproxyPort int, dnsHijack bo
 		lastAlerted:  map[string]bool{},
 		runner:       defaultRunner,
 	}
+}
+
+// ConfigureOutboundMTU enables periodic enforcement of net.ipv4.tcp_mtu_probing
+// and (when returnGateway != "" and returnMTU > 0) default-route mtu/advmss.
+// These checks self-heal and emit alerts on drift, without flipping Snapshot.Healthy
+// (so a quick MTU/sysctl repair never triggers a watchdog liveness failover).
+func (a *Asserter) ConfigureOutboundMTU(returnGateway, returnIface string, returnMTU int) {
+	a.pmtudGuard = true
+	a.returnGateway = returnGateway
+	a.returnIface = returnIface
+	a.returnMTU = returnMTU
 }
 
 func defaultRunner(ctx context.Context, name string, args ...string) (string, error) {
@@ -209,6 +232,12 @@ func (a *Asserter) once(ctx context.Context) {
 			healthy = false
 		}
 	}
+	if a.pmtudGuard {
+		checks = append(checks, a.checkTCPMTUProbing(ctx))
+		if a.returnGateway != "" && a.returnMTU > 0 {
+			checks = append(checks, a.checkReturnRouteMTU(ctx))
+		}
+	}
 	a.mu.Lock()
 	a.snap = Snapshot{At: time.Now(), Healthy: healthy, Checks: checks}
 	a.mu.Unlock()
@@ -236,12 +265,16 @@ func (a *Asserter) alert(c CheckResult, failing bool) {
 		if c.Repaired {
 			verb = "FAILED and was auto-repaired"
 		}
+		urgent := true
+		if (c.Name == CheckTCPMTUProbing || c.Name == CheckReturnRouteMTU) && c.Repaired {
+			urgent = false
+		}
 		a.Emit(
 			fmt.Sprintf("data path check %s: %s", c.Name, verb),
-			// The repaired case is still urgent: something removed a
-			// data-path object, and knowing it recurs is the point.
+			// The repaired case is still urgent for TPROXY rules: something
+			// removed a data-path object, and knowing it recurs is the point.
 			c.Detail,
-			true,
+			urgent,
 		)
 		return
 	}
@@ -467,4 +500,87 @@ func (a *Asserter) checkChainRules(ctx context.Context) CheckResult {
 		res.Detail += "; re-added"
 	}
 	return res
+}
+
+// checkTCPMTUProbing asserts net.ipv4.tcp_mtu_probing is non-zero (1 or 2).
+func (a *Asserter) checkTCPMTUProbing(ctx context.Context) CheckResult {
+	res := CheckResult{Name: CheckTCPMTUProbing}
+	out, err := a.runner(ctx, "sysctl", "-n", "net.ipv4.tcp_mtu_probing")
+	if err != nil {
+		res.Detail = fmt.Sprintf("sysctl net.ipv4.tcp_mtu_probing failed: %v: %s", err, strings.TrimSpace(out))
+		return res
+	}
+	val := strings.TrimSpace(out)
+	if val == "1" || val == "2" {
+		res.OK = true
+		res.Detail = fmt.Sprintf("net.ipv4.tcp_mtu_probing=%s", val)
+		return res
+	}
+	res.Detail = fmt.Sprintf("net.ipv4.tcp_mtu_probing=%s (want 1 or 2)", val)
+	if rout, rerr := a.runner(ctx, "sysctl", "-w", "net.ipv4.tcp_mtu_probing=1"); rerr != nil {
+		res.Detail += fmt.Sprintf("; repair failed: %v: %s", rerr, strings.TrimSpace(rout))
+	} else {
+		res.Repaired = true
+		res.Detail += "; set to 1"
+	}
+	return res
+}
+
+// checkReturnRouteMTU asserts the active default route via returnGateway carries
+// the configured mtu and advmss (= mtu - 40). Never overwrites a default route
+// pointing at a different gateway.
+func (a *Asserter) checkReturnRouteMTU(ctx context.Context) CheckResult {
+	res := CheckResult{Name: CheckReturnRouteMTU}
+	out, err := a.runner(ctx, "ip", "route", "show", "default")
+	if err != nil {
+		res.Detail = fmt.Sprintf("ip route show default failed: %v: %s", err, strings.TrimSpace(out))
+		return res
+	}
+	var first string
+	sc := bufio.NewScanner(strings.NewReader(out))
+	for sc.Scan() {
+		l := strings.TrimSpace(sc.Text())
+		if strings.HasPrefix(l, "default ") {
+			first = l
+			break
+		}
+	}
+	if first == "" {
+		res.Detail = "no default route present"
+		return res
+	}
+	if !routeHasAttr(first, "via", a.returnGateway) {
+		res.Detail = fmt.Sprintf("active default route does not point via %s (%s)", a.returnGateway, first)
+		return res
+	}
+	wantMTU := strconv.Itoa(a.returnMTU)
+	wantMSS := strconv.Itoa(a.returnMTU - 40)
+	if routeHasAttr(first, "mtu", wantMTU) && routeHasAttr(first, "advmss", wantMSS) {
+		res.OK = true
+		res.Detail = fmt.Sprintf("default via %s mtu %s advmss %s", a.returnGateway, wantMTU, wantMSS)
+		return res
+	}
+	res.Detail = fmt.Sprintf("default route missing mtu %s advmss %s (%s)", wantMTU, wantMSS, first)
+	args := []string{"route", "replace", "default", "via", a.returnGateway}
+	if a.returnIface != "" {
+		args = append(args, "dev", a.returnIface)
+	}
+	args = append(args, "mtu", wantMTU, "advmss", wantMSS)
+	if rout, rerr := a.runner(ctx, "ip", args...); rerr != nil {
+		res.Detail += fmt.Sprintf("; repair failed: %v: %s", rerr, strings.TrimSpace(rout))
+	} else {
+		res.Repaired = true
+		res.Detail += fmt.Sprintf("; applied mtu %s advmss %s", wantMTU, wantMSS)
+	}
+	return res
+}
+
+func routeHasAttr(line, key, val string) bool {
+	fields := strings.Fields(line)
+	for i := 0; i+1 < len(fields); i++ {
+		if fields[i] == key && fields[i+1] == val {
+			return true
+		}
+	}
+	return false
 }

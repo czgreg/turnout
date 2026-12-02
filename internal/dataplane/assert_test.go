@@ -345,3 +345,115 @@ func TestCheckChainRules_IntactChainIsHealthy(t *testing.T) {
 		t.Fatalf("intact chain must be healthy, got %+v", res)
 	}
 }
+
+func TestCheckTCPMTUProbing_EnabledPasses(t *testing.T) {
+	for _, val := range []string{"1\n", "2\n"} {
+		fr := newFakeRunner()
+		fr.out["sysctl -n net.ipv4.tcp_mtu_probing"] = val
+		a := testAsserter(t, fr)
+		a.ConfigureOutboundMTU("10.1.0.1", "ens19", 1400)
+
+		res := a.checkTCPMTUProbing(context.Background())
+		if !res.OK || res.Repaired {
+			t.Errorf("val=%q: got %+v, want OK without repair", val, res)
+		}
+		if fr.called("sysctl -w") {
+			t.Errorf("val=%q: must not write sysctl when already enabled", val)
+		}
+	}
+}
+
+func TestCheckTCPMTUProbing_DisabledIsRepaired(t *testing.T) {
+	fr := newFakeRunner()
+	fr.out["sysctl -n net.ipv4.tcp_mtu_probing"] = "0\n"
+	a := testAsserter(t, fr)
+	a.ConfigureOutboundMTU("10.1.0.1", "ens19", 1400)
+
+	res := a.checkTCPMTUProbing(context.Background())
+	if res.OK || !res.Repaired {
+		t.Fatalf("got %+v, want not-OK + Repaired", res)
+	}
+	if !fr.called("sysctl -w net.ipv4.tcp_mtu_probing=1") {
+		t.Errorf("expected sysctl repair call; calls=%v", fr.calls)
+	}
+}
+
+func TestCheckReturnRouteMTU_PresentPasses(t *testing.T) {
+	fr := newFakeRunner()
+	fr.out["ip route show default"] = "default via 10.1.0.1 dev ens19 mtu 1400 advmss 1360 \ndefault via 10.1.0.1 dev ens19 proto static metric 100 \n"
+	a := testAsserter(t, fr)
+	a.ConfigureOutboundMTU("10.1.0.1", "ens19", 1400)
+
+	res := a.checkReturnRouteMTU(context.Background())
+	if !res.OK || res.Repaired {
+		t.Fatalf("got %+v, want OK without repair", res)
+	}
+	if fr.called("ip route replace") {
+		t.Errorf("must not replace an already-capped route; calls=%v", fr.calls)
+	}
+}
+
+func TestCheckReturnRouteMTU_MissingMTUIsRepaired(t *testing.T) {
+	fr := newFakeRunner()
+	fr.out["ip route show default"] = "default via 10.1.0.1 dev ens19 proto static metric 100 \n"
+	a := testAsserter(t, fr)
+	a.ConfigureOutboundMTU("10.1.0.1", "ens19", 1400)
+
+	res := a.checkReturnRouteMTU(context.Background())
+	if res.OK || !res.Repaired {
+		t.Fatalf("got %+v, want not-OK + Repaired", res)
+	}
+	if !fr.called("ip route replace default via 10.1.0.1 dev ens19 mtu 1400 advmss 1360") {
+		t.Errorf("expected route replace with mtu+advmss; calls=%v", fr.calls)
+	}
+}
+
+func TestCheckReturnRouteMTU_DifferentGatewayIsNotOverwritten(t *testing.T) {
+	fr := newFakeRunner()
+	fr.out["ip route show default"] = "default via 10.99.0.1 dev ens18 \n"
+	a := testAsserter(t, fr)
+	a.ConfigureOutboundMTU("10.1.0.1", "ens19", 1400)
+
+	res := a.checkReturnRouteMTU(context.Background())
+	if res.OK || res.Repaired {
+		t.Fatalf("got %+v, want not-OK and not Repaired", res)
+	}
+	if fr.called("ip route replace") {
+		t.Errorf("must not overwrite an unfamiliar default gateway; calls=%v", fr.calls)
+	}
+}
+
+func TestOnce_PMTUDRepairDoesNotTripHealthyOrUrgent(t *testing.T) {
+	fr := newFakeRunner()
+	fr.out["ip rule show"] = liveRuleOutput
+	fr.out["ip route show table 101"] = "local default dev lo scope host\n"
+	fr.out["iptables -t mangle -S PREROUTING"] =
+		"-P PREROUTING ACCEPT\n-A PREROUTING -s 10.1.0.0/16 -i ens19 -j TURNOUT_TPROXY\n"
+	fr.out["iptables -t mangle -S TURNOUT_TPROXY"] = liveChainOutput
+	fr.out["sysctl -n net.ipv4.tcp_mtu_probing"] = "0\n"
+	fr.out["ip route show default"] = "default via 10.1.0.1 dev ens19\n"
+
+	a := testAsserter(t, fr)
+	a.ConfigureOutboundMTU("10.1.0.1", "ens19", 1400)
+
+	var urgentCount, infoCount int
+	a.Emit = func(_, _ string, urgent bool) {
+		if urgent {
+			urgentCount++
+		} else {
+			infoCount++
+		}
+	}
+
+	a.once(context.Background())
+	snap := a.Snapshot()
+	if !snap.Healthy {
+		t.Fatalf("PMTUD repair must not mark Snapshot.Healthy=false (would withdraw watchdog liveness_ip); checks=%+v", snap.Checks)
+	}
+	if len(snap.Checks) != 6 {
+		t.Fatalf("expected 6 checks (4 TPROXY + 2 PMTUD), got %d", len(snap.Checks))
+	}
+	if urgentCount != 0 || infoCount != 2 {
+		t.Errorf("alerts: urgent=%d info=%d, want urgent=0 info=2", urgentCount, infoCount)
+	}
+}

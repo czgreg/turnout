@@ -76,8 +76,12 @@ node:
   # 但必须在 nft 侧确认 FORWARD 链没有挂 TPROXY（见 PLAN.md P2 验证项）。
   return:
     # [新] 回程下一跳 —— 指防火墙在同网段的地址。
-    # install.sh 据此安装默认路由：ip route replace default via <gateway_ip>。
+    # install.sh 据此安装默认路由：ip route replace default via <gateway_ip> mtu <mtu> advmss <mtu-40>。
     gateway_ip: "10.255.255.1"
+    # [新] 默认路由出向 MTU 上限（默认 1400，同步下发 advmss=mtu-40），
+    # 配合 net.ipv4.tcp_mtu_probing=1 规避企业出口隧道（PPPoE/VXLAN/GRE/SD-WAN）的 PMTUD 黑洞。
+    # 填 0 关闭路由级 MTU/MSS 钳制。
+    # mtu: 1400
     # [新] 回程出口接口。方案 B 下回程复用 ingress_iface 即可（留空 = 用 entry 口），
     # 因为回程包由 TPROXY 后的 mihomo 发出，与入向引流是两条独立路径，
     # 不存在防火墙 PBR 二次命中问题 —— 前提是防火墙 PBR 指定了原入接口。

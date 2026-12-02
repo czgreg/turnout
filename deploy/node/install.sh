@@ -355,6 +355,23 @@ install_nft() {
 }
 
 # ---------------------------------------------------------------------------
+# 5a. Kernel sysctl tuning for outbound PMTUD black-hole resilience.
+#
+# Enterprise/ISP uplinks with PPPoE, GRE, VXLAN, IPsec, or SD-WAN often cap
+# path MTU below 1500 while dropping ICMP Fragmentation Needed. Enabling
+# RFC 4821 PLPMTUD lets Linux shrink MSS automatically instead of stalling
+# after TLS handshakes.
+install_sysctl() {
+  cat > /etc/sysctl.d/99-turnout-mtu.conf <<'EOF'
+# Written by turnout-gateway install.sh — DO NOT EDIT BY HAND.
+net.ipv4.tcp_mtu_probing = 1
+EOF
+  sysctl -w net.ipv4.tcp_mtu_probing=1 >/dev/null 2>&1 \
+    || log "WARNING: could not set net.ipv4.tcp_mtu_probing=1 (will retry on boot via /etc/sysctl.d/99-turnout-mtu.conf)"
+  log "sysctl installed: net.ipv4.tcp_mtu_probing=1 (/etc/sysctl.d/99-turnout-mtu.conf)"
+}
+
+# ---------------------------------------------------------------------------
 # 5b. Install the return route through the firewall.
 #
 # This is the entire "hand unproxied traffic back" mechanism (PLAN.md P2,
@@ -393,9 +410,18 @@ install_return_route() {
     dev_arg="dev ${TURNOUT_RETURN_IFACE}"
   fi
 
-  log "installing default route: via $TURNOUT_RETURN_GATEWAY ${dev_arg:-dev auto}"
+  local return_mtu="${TURNOUT_RETURN_MTU:-1400}"
+  local mtu_args=""
+  local networkd_mtu=""
+  if [ "$return_mtu" -gt 0 ] 2>/dev/null; then
+    local advmss=$((return_mtu - 40))
+    mtu_args="mtu ${return_mtu} advmss ${advmss}"
+    networkd_mtu="MTUBytes=${return_mtu}"
+  fi
+
+  log "installing default route: via $TURNOUT_RETURN_GATEWAY ${dev_arg:-dev auto} ${mtu_args:-mtu default}"
   # shellcheck disable=SC2086
-  ip route replace default via "$TURNOUT_RETURN_GATEWAY" $dev_arg \
+  ip route replace default via "$TURNOUT_RETURN_GATEWAY" $dev_arg $mtu_args \
     || fail "failed to install default route via $TURNOUT_RETURN_GATEWAY"
 
   # Verify it actually took effect and points where we think.
@@ -424,6 +450,7 @@ DHCP=no
 Gateway=${TURNOUT_RETURN_GATEWAY}
 Destination=0.0.0.0/0
 Metric=100
+${networkd_mtu}
 EOF
     log "persisted return route via /etc/systemd/network/10-turnout-return.network"
     systemctl reload-or-restart systemd-networkd.service 2>/dev/null || true
@@ -438,7 +465,7 @@ Wants=network-online.target
 [Service]
 Type=oneshot
 RemainAfterExit=yes
-ExecStart=/bin/sh -c 'ip route replace default via ${TURNOUT_RETURN_GATEWAY} ${dev_arg:+dev ${TURNOUT_RETURN_IFACE}}'
+ExecStart=/bin/sh -c 'ip route replace default via ${TURNOUT_RETURN_GATEWAY}${dev_arg:+ ${dev_arg}}${mtu_args:+ ${mtu_args}}'
 
 [Install]
 WantedBy=multi-user.target
@@ -536,6 +563,7 @@ main() {
   install_mihomo
   install_turnout
   install_nft
+  install_sysctl
   install_return_route
   install_units
   prerender_config
