@@ -237,6 +237,21 @@ case "$rp" in
   *)   bad "rp_filter=$rp（需要 0 或 2，否则 TPROXY 包会被当 martian 丢弃）" ;;
 esac
 
+pmtud=$(sysctl -n net.ipv4.tcp_mtu_probing 2>/dev/null || echo 0)
+case "$pmtud" in
+  1|2) ok "tcp_mtu_probing=$pmtud（RFC 4821 PMTUD 黑洞恢复已开启）" ;;
+  *)   bad "tcp_mtu_probing=$pmtud（需要 1 或 2，否则上游隧道 MTU < 1500 时 HTTPS 会在 TLS 后卡死）" ;;
+esac
+
+RETURN_MTU="${TURNOUT_RETURN_MTU:-1400}"
+if [ "$RETURN_MTU" -gt 0 ] 2>/dev/null; then
+  if echo "$dr" | grep -q "mtu ${RETURN_MTU}" && echo "$dr" | grep -q "advmss $((RETURN_MTU - 40))"; then
+    ok "默认路由已限制 mtu ${RETURN_MTU} advmss $((RETURN_MTU - 40))"
+  else
+    bad "默认路由缺少 mtu ${RETURN_MTU} advmss $((RETURN_MTU - 40))：$dr"
+  fi
+fi
+
 # ── 3. 内核数据面 ───────────────────────────────────────────────────────────
 
 head_ "3. 内核数据面（TPROXY）"

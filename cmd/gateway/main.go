@@ -80,6 +80,7 @@ func main() {
 		// kernel picks the device by its own route lookup — which on a
 		// multi-NIC box can be a different one than the firewall-facing NIC.
 		fmt.Printf("export TURNOUT_RETURN_IFACE=%q\n", cfg.Node.Return.Iface)
+		fmt.Printf("export TURNOUT_RETURN_MTU=%d\n", cfg.Node.Return.EffectiveMTU())
 		fmt.Printf("export TURNOUT_API_PORT=%q\n", apiPort)
 		// DNS hijack: iproute.sh DNATs diverted dport-53 traffic to
 		// INGRESS_IP:53 when 1. See DNSConfig.Hijack.
@@ -343,6 +344,8 @@ func main() {
 		cfg.Node.ClientSubnet, cfg.Node.IngressIface, cfg.DataPlane.TProxyPort,
 		cfg.DataPlane.DNS.HijackEnabled())
 	if asserter != nil {
+		asserter.ConfigureOutboundMTU(
+			cfg.Node.Return.GatewayIP, cfg.Node.Return.Iface, cfg.Node.Return.EffectiveMTU())
 		asserter.Emit = func(subject, body string, urgent bool) {
 			sev := notify.SeverityInfo
 			if urgent {

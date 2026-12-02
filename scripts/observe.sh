@@ -331,6 +331,13 @@ else
   fail "默认路由不指向 return.gateway_ip=${gw:-<unset>}"
   fix "systemctl restart turnout-return-route（iproute.sh 不管这一层）"
 fi
+pmtud=$(sysctl -n net.ipv4.tcp_mtu_probing 2>/dev/null || echo 0)
+if [ "$pmtud" = "1" ] || [ "$pmtud" = "2" ]; then
+  pass "tcp_mtu_probing=$pmtud（PMTUD 黑洞恢复已开启）"
+else
+  fail "tcp_mtu_probing=$pmtud（未开启，上游隧道 MTU < 1500 时易在 TLS 后卡死）"
+  fix "sysctl -w net.ipv4.tcp_mtu_probing=1"
+fi
 
 # ── 6. recent alerts ────────────────────────────────────────────────────────
 
