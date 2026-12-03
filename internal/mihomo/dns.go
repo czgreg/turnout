@@ -130,7 +130,7 @@ func (r *Renderer) buildDNS() map[string]any {
 	policy := buildNameserverPolicy(cnDoH, r.cfg.DNS.FakeIPSkipSuffixes)
 	if r.cfg.Route.Mode == "whitelist" {
 		defaultNS = cnDoH
-		addProxyPolicy(policy, proxyDoH, r.proxiedDomainRuleSets(), r.cfg.Route.Whitelist.DomainSuffix)
+		addProxyPolicy(policy, proxyDoH, r.proxiedDomainRuleSets(), r.proxiedDomainSuffixes())
 	}
 
 	dns := map[string]any{
@@ -277,6 +277,15 @@ func (r *Renderer) proxiedDomainRuleSets() []string {
 	// against classical providers via MatchDomain.
 	for _, rl := range r.poolRuleLists() {
 		add(rl.Tag)
+	}
+	return out
+}
+
+func (r *Renderer) proxiedDomainSuffixes() []string {
+	out := make([]string, 0, len(r.cfg.Route.Whitelist.DomainSuffix))
+	out = append(out, r.cfg.Route.Whitelist.DomainSuffix...)
+	for _, p := range r.pools {
+		out = append(out, p.DomainSuffix...)
 	}
 	return out
 }
