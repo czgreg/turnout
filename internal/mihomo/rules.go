@@ -210,22 +210,25 @@ func ruleProviderClassical(path string) map[string]any {
 // overseas mode (default):
 //
 //	IP-CIDR,LAN,DIRECT (no-resolve)
-//	GEOIP/RULE-SET ip_is_private DIRECT
+//	[class pools explicit DOMAIN-SUFFIX] → perterm-<pool> | <pool>
 //	[route.ad_block] RULE-SET,{category-ads-all,anti-ad,cname-ads},REJECT
 //	[route.adult_block] DOMAIN-SUFFIX,<allow>,{DIRECT|out}
 //	[route.adult_block] RULE-SET,{category-porn,nsfw},REJECT
 //	RULE-SET,geosite-cn,DIRECT
 //	RULE-SET,geoip-cn,DIRECT,no-resolve
+//	[pools RULE-SET / RULE-LIST] → perterm-<pool> | <pool> | perterm
 //	MATCH,out
 //
 // whitelist mode:
 //
 //	IP-CIDR,LAN,DIRECT (no-resolve)
+//	[class pools explicit DOMAIN-SUFFIX] → perterm-<pool> | <pool>
 //	[route.ad_block] RULE-SET,{category-ads-all,anti-ad,cname-ads},REJECT
 //	[route.adult_block] DOMAIN-SUFFIX,<allow>,{DIRECT|out}
 //	[route.adult_block] RULE-SET,{category-porn,nsfw},REJECT
 //	RULE-SET,geosite-cn,DIRECT
 //	RULE-SET,geoip-cn,DIRECT,no-resolve
+//	[pools RULE-SET / RULE-LIST] → perterm-<pool> | <pool> | perterm
 //	[whitelisted geosite tags] → out
 //	[whitelisted DOMAIN-SUFFIX] → out
 //	[whitelisted geoip tags] → out (no-resolve)
@@ -265,6 +268,62 @@ func (r *Renderer) buildRules(outbounds []subscribe.Outbound) ([]string, map[str
 		"IP-CIDR,169.254.0.0/16,DIRECT,no-resolve",
 		"IP-CIDR,224.0.0.0/4,DIRECT,no-resolve",
 	)
+
+	// Pre-resolve class pool dispatch once so explicit domain_suffix rules can
+	// precede ad/adult blocklists while pool rule_sets / rule_lists stay below
+	// blocklists and CN-direct.
+	type classPoolDispatch struct {
+		perTerm bool
+		subName string
+	}
+	classDispatches := make(map[string]classPoolDispatch)
+	var classTags, classDefaultPool []string
+	classResolved := false
+	resolveClassMembers := func() {
+		if classResolved {
+			return
+		}
+		classTags = nodeTags(outbounds)
+		classDefaultPool = r.defaultPoolMembers(outbounds)
+		classResolved = true
+	}
+	for _, p := range r.pools {
+		if !p.IsClassPool() {
+			continue
+		}
+		resolveClassMembers()
+		members := r.poolDispatchMembers(p, classTags, classDefaultPool)
+		classPerTerm := p.PerTerminalEnabled() &&
+			r.node.ClientSubnet != "" &&
+			len(members) >= perTerminalFallbackDepth
+		subName := "perterm-" + p.Name
+		if classPerTerm {
+			if slices := r.perTerminalSlicesFor(members, r.presentBackups(p.Name, outbounds), poolGroupPrefix(p.Name), p.Name); len(slices) > 0 {
+				subRules[subName] = append([]string{quicRejectRule}, slices...)
+			} else {
+				classPerTerm = false
+			}
+		}
+		classDispatches[p.Name] = classPoolDispatch{perTerm: classPerTerm, subName: subName}
+	}
+
+	// Explicit class-pool domain_suffix rules precede ad/adult blocklists:
+	// community ad lists can false-positive operator-targeted endpoints (e.g.
+	// anti-ad blocks clientservices.googleapis.com, which Chrome needs to fetch
+	// Variations/region config). Broad pool rule_sets / rule_lists stay below.
+	for _, p := range r.pools {
+		if !p.IsClassPool() || len(p.DomainSuffix) == 0 {
+			continue
+		}
+		cd := classDispatches[p.Name]
+		for _, d := range p.DomainSuffix {
+			if cd.perTerm {
+				rules = append(rules, "SUB-RULE,(DOMAIN-SUFFIX,"+d+"),"+cd.subName)
+			} else {
+				proxied("DOMAIN-SUFFIX,"+d, p.Name, "")
+			}
+		}
+	}
 
 	// Ad blocking must precede the CN-direct line below: rules are first-match,
 	// so a CN-hosted ad domain would otherwise hit geosite-cn and be forwarded
@@ -377,38 +436,9 @@ func (r *Renderer) buildRules(outbounds []subscribe.Outbound) ([]string, map[str
 	// rule_lists (external classical lists) are dispatched exactly like its
 	// domain rule_sets.
 	poolRouted := map[string]bool{}
-	var classTags, classDefaultPool []string
-	classResolved := false
-	resolveClassMembers := func() {
-		if classResolved {
-			return
-		}
-		classTags = nodeTags(outbounds)
-		classDefaultPool = r.defaultPoolMembers(outbounds)
-		classResolved = true
-	}
 	for _, p := range r.pools {
 		if p.IsClassPool() {
-			resolveClassMembers()
-			members := r.poolDispatchMembers(p, classTags, classDefaultPool)
-			classPerTerm := p.PerTerminalEnabled() &&
-				r.node.ClientSubnet != "" &&
-				len(members) >= perTerminalFallbackDepth
-			subName := "perterm-" + p.Name
-			if classPerTerm {
-				if slices := r.perTerminalSlicesFor(members, r.presentBackups(p.Name, outbounds), poolGroupPrefix(p.Name), p.Name); len(slices) > 0 {
-					subRules[subName] = append([]string{quicRejectRule}, slices...)
-				} else {
-					classPerTerm = false
-				}
-			}
-			for _, d := range p.DomainSuffix {
-				if classPerTerm {
-					rules = append(rules, "SUB-RULE,(DOMAIN-SUFFIX,"+d+"),"+subName)
-				} else {
-					proxied("DOMAIN-SUFFIX,"+d, p.Name, "")
-				}
-			}
+			cd := classDispatches[p.Name]
 			for _, tag := range p.RuleSets {
 				if poolRouted[tag] {
 					continue
@@ -417,8 +447,8 @@ func (r *Renderer) buildRules(outbounds []subscribe.Outbound) ([]string, map[str
 				if strings.HasPrefix(tag, "geoip-") {
 					noResolve = ",no-resolve"
 				}
-				if classPerTerm {
-					rules = append(rules, "SUB-RULE,(RULE-SET,"+tag+noResolve+"),"+subName)
+				if cd.perTerm {
+					rules = append(rules, "SUB-RULE,(RULE-SET,"+tag+noResolve+"),"+cd.subName)
 				} else {
 					proxied("RULE-SET,"+tag, p.Name, noResolve)
 				}
@@ -431,8 +461,8 @@ func (r *Renderer) buildRules(outbounds []subscribe.Outbound) ([]string, map[str
 				if poolRouted[rl.Tag] {
 					continue
 				}
-				if classPerTerm {
-					rules = append(rules, "SUB-RULE,(RULE-SET,"+rl.Tag+"),"+subName)
+				if cd.perTerm {
+					rules = append(rules, "SUB-RULE,(RULE-SET,"+rl.Tag+"),"+cd.subName)
 				} else {
 					proxied("RULE-SET,"+rl.Tag, p.Name, "")
 				}

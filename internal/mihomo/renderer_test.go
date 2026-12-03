@@ -1398,3 +1398,82 @@ func TestRenderer_PoolAssignmentForIP(t *testing.T) {
 		t.Error("assignment must be false for an unknown pool")
 	}
 }
+
+func TestRules_ClassPoolDomainSuffixPrecedesAdBlock(t *testing.T) {
+	for _, perTerm := range []bool{true, false} {
+		name := "shared"
+		if perTerm {
+			name = "per_terminal"
+		}
+		t.Run(name, func(t *testing.T) {
+			r := newTestRenderer(t)
+			r.cfg.URLTest.NodePattern = `日本|JP|SG`
+			r.cfg.Route.Mode = "whitelist"
+			r.cfg.Route.AdBlock = true
+			r.cfg.Route.AdultBlock = true
+			r.cfg.Route.Whitelist = config.WhitelistConfig{
+				Geosites: config.StringList{"geosite-google", "geosite-openai"},
+			}
+			r = r.WithPools([]config.PoolConfig{{
+				Name:         "ai-pool",
+				NodePattern:  `美国|🇺🇸|\bUS`,
+				Size:         2,
+				PerTerminal:  poolBool(perTerm),
+				RuleSets:     []string{"geosite-openai"},
+				RuleLists:    []config.RuleListConfig{{Tag: "gemini", URL: "https://example.com/Gemini.list"}},
+				DomainSuffix: []string{"clientservices.googleapis.com", "gemini.google.com"},
+			}}).WithLoadBalance(perTerm)
+			r.node.ClientSubnet = "10.1.2.0/29"
+
+			rules, subRules := r.buildRules(sampleOutbounds())
+
+			wantDomain := "DOMAIN-SUFFIX,clientservices.googleapis.com,ai-pool"
+			wantRuleSet := "RULE-SET,geosite-openai,ai-pool"
+			wantRuleList := "RULE-SET,gemini,ai-pool"
+			if perTerm {
+				wantDomain = "SUB-RULE,(DOMAIN-SUFFIX,clientservices.googleapis.com),perterm-ai-pool"
+				wantRuleSet = "SUB-RULE,(RULE-SET,geosite-openai),perterm-ai-pool"
+				wantRuleList = "SUB-RULE,(RULE-SET,gemini),perterm-ai-pool"
+			}
+
+			idxLAN := slices.Index(rules, "IP-CIDR,224.0.0.0/4,DIRECT,no-resolve")
+			idxDomain := slices.Index(rules, wantDomain)
+			idxAd := slices.Index(rules, "RULE-SET,"+rsAntiAD+",REJECT")
+			idxAdult := slices.Index(rules, "RULE-SET,"+rsPorn+",REJECT")
+			idxCN := slices.Index(rules, "RULE-SET,"+rsGeositeCN+",DIRECT")
+			idxPoolRS := slices.Index(rules, wantRuleSet)
+			idxPoolRL := slices.Index(rules, wantRuleList)
+
+			if idxLAN < 0 || idxDomain < 0 || idxAd < 0 || idxAdult < 0 || idxCN < 0 || idxPoolRS < 0 || idxPoolRL < 0 {
+				t.Fatalf("missing expected rules: LAN=%d domain=%d ad=%d adult=%d cn=%d rs=%d rl=%d\nrules=%v",
+					idxLAN, idxDomain, idxAd, idxAdult, idxCN, idxPoolRS, idxPoolRL, rules)
+			}
+			if !(idxLAN < idxDomain && idxDomain < idxAd && idxAd < idxAdult && idxAdult < idxCN && idxCN < idxPoolRS && idxPoolRS < idxPoolRL) {
+				t.Errorf("wrong order: want LAN(%d) < pool domain_suffix(%d) < ad(%d) < adult(%d) < CN(%d) < pool rule_set(%d) < pool rule_list(%d)",
+					idxLAN, idxDomain, idxAd, idxAdult, idxCN, idxPoolRS, idxPoolRL)
+			}
+
+			if perTerm {
+				sr, _ := subRules["perterm-ai-pool"].([]string)
+				if len(sr) == 0 || sr[0] != quicRejectRule {
+					t.Errorf("perterm-ai-pool missing leading QUIC guard: %v", sr)
+				}
+			} else {
+				wantGuard := guardQUIC("DOMAIN-SUFFIX,clientservices.googleapis.com", "")
+				if idxDomain == 0 || rules[idxDomain-1] != wantGuard {
+					t.Errorf("pool domain_suffix not guarded: prev=%q want=%q", rules[max(0, idxDomain-1)], wantGuard)
+				}
+			}
+
+			// Class pool domain_suffix must also resolve through proxyDoH in
+			// whitelist mode so domains outside any whitelisted geosite don't
+			// fall back to CN DoH.
+			dns := r.buildDNS()
+			pol, _ := dns["nameserver-policy"].(map[string]any)
+			if _, ok := pol["+.clientservices.googleapis.com"]; !ok {
+				t.Errorf("nameserver-policy missing pool domain_suffix +.clientservices.googleapis.com: %v", pol)
+			}
+		})
+	}
+}
+

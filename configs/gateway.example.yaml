@@ -129,8 +129,9 @@ data_plane:
     #                     域名级 REJECT 靠它才够得到 CNAME 伪装的投放
     #
     # 边界：只阻断广告**请求**，不隐藏页面广告位，不拦同域广告；
-    # 没有按域名豁免的入口——误杀只能整体关闭。已知代价：anti-AD 收了
-    # img1.126.net（163 系图片 CDN）。
+    # 分类池显式配置的 domain_suffix 排在广告拦截之前（防止社区列表误杀指定
+    # 服务端点，如 anti-ad 误杀 Chrome 地区配置端点 clientservices.googleapis.com），
+    # 其余域名没有单独豁免入口。已知代价：anti-AD 收了 img1.126.net（163 系图片 CDN）。
     # 运行时可通过控制台「分流白名单 → 广告拦截」开关热切换（3–5 秒重载）。
     ad_block: false
 
@@ -298,9 +299,11 @@ pools:
   #     - geosite-anthropic
   #     - geosite-category-ai-!cn
   #     - geosite-perplexity
-  #   domain_suffix:          # 精确域名，先于 whitelist 生效
+  #   domain_suffix:          # 精确域名，先于 ad_block 和 whitelist 生效
   #     - gemini.google.com
   #     - generativelanguage.googleapis.com
+  #     - clientservices.googleapis.com
+  #     - optimizationguide-pa.googleapis.com
   #   rule_lists:             # 外部 classical 规则列表（URL 由 stage.sh 抓取）
   #     # 每行一条完整规则：DOMAIN / DOMAIN-SUFFIX / DOMAIN-KEYWORD。
   #     # 落地为 <rule_sets_dir>/<tag>.list，mihomo 以 behavior=classical
