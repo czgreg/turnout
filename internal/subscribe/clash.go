@@ -86,6 +86,13 @@ func clashProxyToOutbound(p map[string]any) (Outbound, error) {
 		if fp, ok := p["client-fingerprint"].(string); ok && fp != "" {
 			o["client-fingerprint"] = fp
 		}
+		// anytls's `fingerprint` is a SHA256 pin of the server certificate,
+		// not a uTLS hello. Airports that ship a self-signed cert rely on it;
+		// without it mihomo verifies against the system CA and the node reads
+		// as dead.
+		if fp, ok := p["fingerprint"].(string); ok && fp != "" {
+			o["fingerprint"] = fp
+		}
 	default:
 		return nil, fmt.Errorf("unsupported clash type %q", typ)
 	}

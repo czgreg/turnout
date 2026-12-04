@@ -118,6 +118,42 @@ proxies:
 	}
 }
 
+// TestParseClash_AnytlsCertFingerprint guards anytls's certificate pin.
+//
+// anytls servers commonly present a self-signed certificate (CN taken from
+// the SNI host) and the airport ships a SHA256 pin as the proxy's
+// `fingerprint:` key. Dropping it makes mihomo fall back to CA verification,
+// which fails on a self-signed cert — the node then reads as dead (0ms) even
+// though TCP and TLS are fine. Observed on nekolink 2026-12-04.
+func TestParseClash_AnytlsCertFingerprint(t *testing.T) {
+	yaml := `
+proxies:
+  - name: "us-1"
+    type: anytls
+    server: 203.0.113.10
+    port: 39101
+    password: "pw"
+    sni: apiv2.example.com
+    fingerprint: "edf06eae92b5ff0329cb1bb4e2ad6b3aa827f99e961c41c4226adb3835a11729"
+    client-fingerprint: chrome
+`
+	out, err := parseClash([]byte(yaml))
+	if err != nil {
+		t.Fatalf("parseClash: %v", err)
+	}
+	if len(out) != 1 {
+		t.Fatalf("want 1 outbound, got %d", len(out))
+	}
+	const pin = "edf06eae92b5ff0329cb1bb4e2ad6b3aa827f99e961c41c4226adb3835a11729"
+	if got := out[0]["fingerprint"]; got != pin {
+		t.Errorf("anytls cert fingerprint dropped: got %v, want %q", got, pin)
+	}
+	// client-fingerprint (uTLS) is a different field and must be unaffected.
+	if got := out[0]["client-fingerprint"]; got != "chrome" {
+		t.Errorf("client-fingerprint = %v, want chrome", got)
+	}
+}
+
 func TestParseURIList_Base64(t *testing.T) {
 	lines := []string{
 		"vmess://" + base64.StdEncoding.EncodeToString([]byte(
