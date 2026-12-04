@@ -182,6 +182,25 @@ func TestOutboundToProxyGolden(t *testing.T) {
 				"tls": true, "sni": "h.example", "client-fingerprint": "safari",
 			},
 		},
+		{
+			// anytls certificate pin survives render. The pair is deliberate:
+			// certificate fingerprint (server trust) must NOT be confused with
+			// client-fingerprint (uTLS hello); both are emitted, side by side.
+			name: "anytls + cert fingerprint",
+			in: subscribe.Outbound{
+				"type": "anytls", "tag": "anytls-2",
+				"server": "i.example", "server_port": 39101,
+				"password": "pw", "client-fingerprint": "chrome",
+				"fingerprint": "edf06eae92b5ff0329cb1bb4e2ad6b3aa827f99e961c41c4226adb3835a11729",
+				"tls":         map[string]any{"enabled": true, "server_name": "i.example"},
+			},
+			want: map[string]any{
+				"name": "anytls-2", "server": "i.example", "port": 39101,
+				"udp": true, "type": "anytls", "password": "pw",
+				"tls": true, "sni": "i.example", "client-fingerprint": "chrome",
+				"fingerprint": "edf06eae92b5ff0329cb1bb4e2ad6b3aa827f99e961c41c4226adb3835a11729",
+			},
+		},
 	}
 
 	for _, tc := range cases {

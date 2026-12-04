@@ -111,6 +111,14 @@ func outboundToProxy(o subscribe.Outbound) map[string]any {
 		if v, ok := o["client-fingerprint"].(string); ok && v != "" {
 			p["client-fingerprint"] = v
 		}
+		// Certificate pin (SHA256 of the server cert, hex, no colons). Keep it
+		// separate from client-fingerprint above: that one shapes the uTLS
+		// hello, this one is what makes a self-signed-cert anytls server
+		// verifiable at all. Dropping it fails the handshake and the node is
+		// scored 0ms / dead.
+		if v, ok := o["fingerprint"].(string); ok && v != "" {
+			p["fingerprint"] = v
+		}
 	}
 
 	return p
