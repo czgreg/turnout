@@ -183,22 +183,28 @@ func TestOutboundToProxyGolden(t *testing.T) {
 			},
 		},
 		{
-			// anytls certificate pin survives render. The pair is deliberate:
-			// certificate fingerprint (server trust) must NOT be confused with
-			// client-fingerprint (uTLS hello); both are emitted, side by side.
-			name: "anytls + cert fingerprint",
+			// Provider options the converter does not model reach the output
+			// through the passthrough, side by side with the translated
+			// fields. The pin here is the shape that broke an anytls
+			// provider in production; tfo is a second unknown of a different
+			// kind (bool), so the test is not pinning one key's spelling.
+			name: "anytls + passthrough fields",
 			in: subscribe.Outbound{
 				"type": "anytls", "tag": "anytls-2",
 				"server": "i.example", "server_port": 39101,
 				"password": "pw", "client-fingerprint": "chrome",
-				"fingerprint": "edf06eae92b5ff0329cb1bb4e2ad6b3aa827f99e961c41c4226adb3835a11729",
-				"tls":         map[string]any{"enabled": true, "server_name": "i.example"},
+				"tls": map[string]any{"enabled": true, "server_name": "i.example"},
+				subscribe.ClashPassthroughKey: map[string]any{
+					"fingerprint": "edf06eae92b5ff0329cb1bb4e2ad6b3aa827f99e961c41c4226adb3835a11729",
+					"tfo":         true,
+				},
 			},
 			want: map[string]any{
 				"name": "anytls-2", "server": "i.example", "port": 39101,
 				"udp": true, "type": "anytls", "password": "pw",
 				"tls": true, "sni": "i.example", "client-fingerprint": "chrome",
 				"fingerprint": "edf06eae92b5ff0329cb1bb4e2ad6b3aa827f99e961c41c4226adb3835a11729",
+				"tfo":         true,
 			},
 		},
 	}
@@ -318,5 +324,116 @@ func TestObfsRoundTrip(t *testing.T) {
 	if gotURI["obfs"] != "salamander" || gotURI["obfs-password"] != "op" {
 		t.Errorf("uri→outbound→clash lost obfs: obfs=%v obfs-password=%v",
 			gotURI["obfs"], gotURI["obfs-password"])
+	}
+}
+
+// TestPassthroughSurvivesEveryProtocol states the generic rule the golden
+// table can only state one protocol at a time: whatever the converter does
+// not model reaches the output for ANY supported type. A future field must
+// not need a new allowance per protocol, which is what made the obfs and
+// certificate-pin incidents possible.
+func TestPassthroughSurvivesEveryProtocol(t *testing.T) {
+	protocols := []struct {
+		typ   string
+		extra subscribe.Outbound
+	}{
+		{"shadowsocks", subscribe.Outbound{"method": "aes-256-gcm", "password": "pw"}},
+		{"trojan", subscribe.Outbound{"password": "pw", "tls": map[string]any{"enabled": true}}},
+		{"vmess", subscribe.Outbound{"uuid": "u", "alter_id": 0}},
+		{"vless", subscribe.Outbound{"uuid": "u"}},
+		{"hysteria2", subscribe.Outbound{"password": "pw"}},
+		{"tuic", subscribe.Outbound{"uuid": "u", "password": "pw"}},
+		{"anytls", subscribe.Outbound{"password": "pw"}},
+	}
+	pt := map[string]any{
+		"fingerprint":        "aa",
+		"tfo":                true,
+		"mptcp":              false,
+		"some-future-option": "keep-me",
+	}
+	for _, proto := range protocols {
+		t.Run(proto.typ, func(t *testing.T) {
+			in := subscribe.Outbound{
+				"type": proto.typ, "tag": "n",
+				"server": "s.example", "server_port": 443,
+				subscribe.ClashPassthroughKey: pt,
+			}
+			for k, v := range proto.extra {
+				in[k] = v
+			}
+			got := outboundToProxy(in)
+			if got == nil {
+				t.Fatalf("%s: outboundToProxy returned nil", proto.typ)
+			}
+			for k, v := range pt {
+				if got[k] != v {
+					t.Errorf("%s: passthrough[%q] = %v, want %v", proto.typ, k, got[k], v)
+				}
+			}
+		})
+	}
+}
+
+// TestPassthroughDoesNotOverrideEncoder pins the precedence: the passthrough
+// is emitted first and turnout's own values win. A provider field named
+// "udp" (or "name", if the parser ever let one through) must not be able to
+// rewrite the entry's identity or the udp policy.
+func TestPassthroughDoesNotOverrideEncoder(t *testing.T) {
+	in := subscribe.Outbound{
+		"type": "anytls", "tag": "real-tag",
+		"server": "203.0.113.9", "server_port": 443, "password": "pw",
+		subscribe.ClashPassthroughKey: map[string]any{
+			"udp":    false,
+			"name":   "hijack",
+			"server": "198.51.100.1",
+			"port":   1,
+		},
+	}
+	got := outboundToProxy(in)
+	if got["name"] != "real-tag" || got["server"] != "203.0.113.9" || got["port"] != 443 {
+		t.Errorf("passthrough overrode identity: %#v", got)
+	}
+	if got["udp"] != true {
+		t.Errorf("passthrough overrode udp policy: %v", got["udp"])
+	}
+}
+
+// TestClashParseRenderRoundTrip_Unmodeled is the end-to-end form: real Clash
+// YAML in, mihomo proxy entry out. It exercises the two halves together, so
+// a change that keeps parse and render individually consistent but stops
+// carrying the key between them still fails here.
+func TestClashParseRenderRoundTrip_Unmodeled(t *testing.T) {
+	yaml := []byte(`
+proxies:
+  - name: "us-1"
+    type: anytls
+    server: 203.0.113.10
+    port: 39101
+    password: "pw"
+    sni: apiv2.example.com
+    client-fingerprint: chrome
+    fingerprint: "edf06eae92b5ff0329cb1bb4e2ad6b3aa827f99e961c41c4226adb3835a11729"
+    tfo: true
+    some-future-option: "keep-me"
+`)
+	res, err := subscribe.ParseBytes("sub", "clash", yaml)
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	if len(res.Outbounds) != 1 {
+		t.Fatalf("want 1 outbound, got %d", len(res.Outbounds))
+	}
+	got := outboundToProxy(res.Outbounds[0])
+	want := map[string]any{
+		"fingerprint":        "edf06eae92b5ff0329cb1bb4e2ad6b3aa827f99e961c41c4226adb3835a11729",
+		"tfo":                true,
+		"some-future-option": "keep-me",
+		"client-fingerprint": "chrome",
+		"sni":                "apiv2.example.com",
+	}
+	for k, w := range want {
+		if got[k] != w {
+			t.Errorf("round trip lost %q: got %v, want %v", k, got[k], w)
+		}
 	}
 }

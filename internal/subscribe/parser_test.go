@@ -118,24 +118,28 @@ proxies:
 	}
 }
 
-// TestParseClash_AnytlsCertFingerprint guards anytls's certificate pin.
+// TestParseClash_PassthroughUnmodeledFields is the general form of a bug
+// that bit production twice: the Clash converter is a per-protocol
+// whitelist, so any provider option it has not been taught is dropped in
+// silence. The node still renders, still dials, and dies — the first two
+// cases were hysteria2 obfs and an anytls certificate pin.
 //
-// anytls servers commonly present a self-signed certificate (CN taken from
-// the SNI host) and the airport ships a SHA256 pin as the proxy's
-// `fingerprint:` key. Dropping it makes mihomo fall back to CA verification,
-// which fails on a self-signed cert — the node then reads as dead (0ms) even
-// though TCP and TLS are fine. Observed on nekolink 2026-12-04.
-func TestParseClash_AnytlsCertFingerprint(t *testing.T) {
+// The contract asserted here: every key the converter does not model
+// survives under ClashPassthroughKey, whatever it is. No per-field
+// allowance is needed for a future provider option to keep working.
+func TestParseClash_PassthroughUnmodeledFields(t *testing.T) {
 	yaml := `
 proxies:
-  - name: "us-1"
+  - name: "anytls-1"
     type: anytls
     server: 203.0.113.10
     port: 39101
     password: "pw"
     sni: apiv2.example.com
-    fingerprint: "edf06eae92b5ff0329cb1bb4e2ad6b3aa827f99e961c41c4226adb3835a11729"
     client-fingerprint: chrome
+    fingerprint: "edf06eae92b5ff0329cb1bb4e2ad6b3aa827f99e961c41c4226adb3835a11729"
+    tfo: true
+    some-future-option: "keep-me"
 `
 	out, err := parseClash([]byte(yaml))
 	if err != nil {
@@ -144,13 +148,26 @@ proxies:
 	if len(out) != 1 {
 		t.Fatalf("want 1 outbound, got %d", len(out))
 	}
-	const pin = "edf06eae92b5ff0329cb1bb4e2ad6b3aa827f99e961c41c4226adb3835a11729"
-	if got := out[0]["fingerprint"]; got != pin {
-		t.Errorf("anytls cert fingerprint dropped: got %v, want %q", got, pin)
+	pt, ok := out[0][ClashPassthroughKey].(map[string]any)
+	if !ok {
+		t.Fatalf("no passthrough map in %#v", out[0])
 	}
-	// client-fingerprint (uTLS) is a different field and must be unaffected.
-	if got := out[0]["client-fingerprint"]; got != "chrome" {
-		t.Errorf("client-fingerprint = %v, want chrome", got)
+	want := map[string]any{
+		"fingerprint":        "edf06eae92b5ff0329cb1bb4e2ad6b3aa827f99e961c41c4226adb3835a11729",
+		"tfo":                true,
+		"some-future-option": "keep-me",
+	}
+	for k, w := range want {
+		if pt[k] != w {
+			t.Errorf("passthrough[%q] = %v, want %v", k, pt[k], w)
+		}
+	}
+	// Translated keys must not be duplicated into the passthrough: the
+	// renderer would then emit both the translated and the raw form.
+	for _, k := range []string{"name", "type", "server", "port", "password", "sni", "client-fingerprint"} {
+		if _, dup := pt[k]; dup {
+			t.Errorf("modeled key %q leaked into passthrough", k)
+		}
 	}
 }
 
