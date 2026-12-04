@@ -32,12 +32,22 @@ func outboundToProxy(o subscribe.Outbound) map[string]any {
 		return nil
 	}
 
-	p := map[string]any{
-		"name":   o.Tag(),
-		"server": o["server"],
-		"port":   o["server_port"],
-		"udp":    true,
+	p := map[string]any{}
+
+	// Provider options the Clash parser did not translate come back verbatim
+	// first, so everything turnout writes below still wins. Without this the
+	// encoder is a whitelist and any option it has never seen — a cert pin,
+	// tfo, smux — is silently dropped, producing a node that dials and dies.
+	if pt, ok := o[subscribe.ClashPassthroughKey].(map[string]any); ok {
+		for k, v := range pt {
+			p[k] = v
+		}
 	}
+
+	p["name"] = o.Tag()
+	p["server"] = o["server"]
+	p["port"] = o["server_port"]
+	p["udp"] = true
 
 	switch t {
 	case "shadowsocks":

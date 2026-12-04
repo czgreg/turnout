@@ -86,17 +86,48 @@ func clashProxyToOutbound(p map[string]any) (Outbound, error) {
 		if fp, ok := p["client-fingerprint"].(string); ok && fp != "" {
 			o["client-fingerprint"] = fp
 		}
-		// anytls's `fingerprint` is a SHA256 pin of the server certificate,
-		// not a uTLS hello. Airports that ship a self-signed cert rely on it;
-		// without it mihomo verifies against the system CA and the node reads
-		// as dead.
-		if fp, ok := p["fingerprint"].(string); ok && fp != "" {
-			o["fingerprint"] = fp
-		}
 	default:
 		return nil, fmt.Errorf("unsupported clash type %q", typ)
 	}
+	if pt := clashPassthrough(p); len(pt) > 0 {
+		o[ClashPassthroughKey] = pt
+	}
 	return o, nil
+}
+
+// clashModeledKeys are the proxy keys clashProxyToOutbound translates into
+// the sing-box-shaped Outbound. Every other key is provider-specific and is
+// carried through verbatim instead of being dropped.
+//
+// Keep this list in sync with the switch above and the apply* helpers. A key
+// listed here but not actually consumed is a silent drop; a key consumed but
+// not listed is emitted twice.
+var clashModeledKeys = map[string]struct{}{
+	"name": {}, "type": {}, "server": {}, "port": {},
+	"cipher": {}, "password": {}, "uuid": {}, "alterId": {}, "flow": {},
+	"tls": {}, "sni": {}, "servername": {}, "skip-cert-verify": {},
+	"alpn": {}, "reality-opts": {},
+	"network": {}, "ws-opts": {}, "grpc-opts": {}, "h2-opts": {},
+	"obfs": {}, "obfs-password": {},
+	"client-fingerprint": {},
+}
+
+// clashPassthrough collects the proxy keys clashProxyToOutbound does not
+// model, so the renderer can hand them back untouched. This is what keeps a
+// provider's unknown option — a certificate pin, tfo, smux, whatever comes
+// next — from rendering a node that dials and dies.
+func clashPassthrough(p map[string]any) map[string]any {
+	var out map[string]any
+	for k, v := range p {
+		if _, modeled := clashModeledKeys[k]; modeled {
+			continue
+		}
+		if out == nil {
+			out = make(map[string]any, len(p))
+		}
+		out[k] = v
+	}
+	return out
 }
 
 // applyClashObfs is the inverse of internal/mihomo.applyObfsToClash: it

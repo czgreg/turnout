@@ -10,6 +10,22 @@ import (
 // formats into this shape so the renderer is format-agnostic.
 type Outbound map[string]any
 
+// ClashPassthroughKey holds a proxy's original Clash keys that
+// clashProxyToOutbound did not translate (map[string]any). The renderer
+// re-emits them verbatim, so a provider's option the converter has never
+// heard of survives the round trip instead of silently disappearing.
+//
+// This exists because the converter is a per-protocol whitelist by nature:
+// every field it does not name is dropped, and the failure is invisible —
+// the node renders, dials, and dies. Two production incidents had that
+// shape (hysteria2 obfs, then anytls's certificate pin). The passthrough
+// makes "unknown field" a non-event rather than a per-incident patch.
+//
+// Only the Clash parser sets it: a field there is already a valid mihomo
+// key, so re-emitting it is safe by construction. URI and sing-box sources
+// have no equivalent, and their keys must not be reinterpreted as Clash.
+const ClashPassthroughKey = "_clash_passthrough"
+
 // SubscriptionResult is the parsed result of one subscription URL.
 type SubscriptionResult struct {
 	Name      string
