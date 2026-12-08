@@ -46,6 +46,9 @@ function handler(): Connect.NextHandleFunction {
   let adBlock = data.adBlock();
   let adultBlock = data.adultBlock();
   let xb = data.xborderLog();
+  // Pins written through PUT /api/pool/terminal, so the edit flow and the
+  // list page agree in mock mode.
+  const pins: Record<string, data.MockPin> = {};
   // Mock sink: any address with port 514 "connects"; others fail, so both
   // status cards can be seen.
   let xbSince = '';
@@ -92,13 +95,30 @@ function handler(): Connect.NextHandleFunction {
     if (path === '/api/status') return send(res, 200, data.status(subs));
     if (path === '/api/proxies/active') return send(res, 200, data.active(subs));
     if (path === '/api/pools') return send(res, 200, data.pools());
+    if (path === '/api/pools/nodes') return send(res, 200, data.poolNodes());
+    if (path === '/api/pool/terminals') return send(res, 200, data.poolTerminals(pins));
     if (path === '/api/nodes/health') return send(res, 200, data.nodesHealth());
     if (path === '/api/pool/transitions') return send(res, 200, data.transitions());
     if (path === '/api/pool/terminal') {
       const ip = url.searchParams.get('ip');
       if (!ip) return send(res, 400, { error: 'missing ?ip= query parameter' });
+      if (method === 'PUT') {
+        const body = await readBody(req).catch(() => ({}));
+        const next: data.MockPin = { ...(pins[ip] || {}) };
+        if (typeof body.default === 'string') next.default = body.default || undefined;
+        if (body.pools && typeof body.pools === 'object') {
+          const changed: Record<string, string> = {};
+          for (const [k, v] of Object.entries(body.pools)) {
+            if (typeof v === 'string' && v) changed[k] = v;
+          }
+          next.pools = { ...(next.pools || {}), ...changed };
+        }
+        pins[ip] = next;
+        await sleep(400); // 热重载在真实节点上要 3–5 秒
+        return send(res, 200, data.applyMockPins(data.terminal(ip), pins[ip]));
+      }
       await sleep(250);
-      return send(res, 200, data.terminal(ip));
+      return send(res, 200, data.applyMockPins(data.terminal(ip), pins[ip]));
     }
 
     if (path === '/api/subscribe/refresh-interval') {

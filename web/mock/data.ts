@@ -14,13 +14,19 @@ import type {
   NodesHealth,
   NotificationEntry,
   NotificationsStatus,
+  PoolClassView,
+  PoolNodeEntry,
   Pools,
+  PoolsNodesView,
   ProbeResult,
   RuleSetEntry,
   RuleSets,
   Status,
   Subscription,
   TerminalAssignment,
+  TerminalExitRow,
+  TerminalExitsView,
+  TerminalPin,
   Transition,
   Whitelist,
 } from '../src/types';
@@ -84,6 +90,11 @@ const SEEDS: Seed[] = [
     name: 'atlas/美国 HC.2x', p50: 0, p95: 0, fail: 1, alive: false, qualified: false, inPool: false,
     reason: 'no successful probes in last 5',
   },
+  // 亚洲节点：默认（非 AI）类的候选，让「池节点」页的「其他」分组非空。
+  { name: 'northwind/HK-HKG-BGP-A', p50: 42, p95: 58, fail: 0, conns: 9 },
+  { name: 'northwind/HK-HKG-BGP-B', p50: 45, p95: 66, fail: 0, conns: 6 },
+  { name: 'skyline/🇯🇵 JP-Tokyo 01', p50: 63, p95: 88, fail: 0, conns: 4 },
+  { name: 'atlas/香港 IEPL 01 | 专线', p50: 38, p95: 51, fail: 0, conns: 7 },
 ];
 
 function probesFor(s: Seed): Record<string, ProbeResult> | undefined {
@@ -567,5 +578,136 @@ export function xborderLog(): XBorderLogView {
     },
     status: { running: false, seq: 0, connected: false, sent: 0, dropped: 0, queued: 0, queue_size: 0 },
     data_plane_log_level: 'info',
+  };
+}
+
+/* ── 池节点清单与每 IP 出口（2026-12-08） ───────────────────────────────
+ * 与 GET /api/pools/nodes、GET /api/pool/terminals 同形。VIP 口径故意用
+ * 节点名里的 IEPL/专线 示范「运营方声明」，不代表真实分类。
+ */
+const US_RE = /美国|🇺🇸|\bUS/;
+const isVipName = (name: string) => /IEPL|专线/.test(name);
+
+export function poolNodes(): PoolsNodesView {
+  const all = nodes();
+  const short = (n: NodeHealth) => n.name.slice(n.name.indexOf('/') + 1);
+  const ai = all.filter((n) => US_RE.test(short(n)));
+  const aiSet = new Set(ai.map((n) => n.name));
+
+  const toEntry = (n: NodeHealth, member: boolean, candidate: boolean): PoolNodeEntry => ({
+    name: n.name,
+    subscription: n.sub || n.name.split('/')[0],
+    type: 'trojan',
+    server: 'edge.example.net',
+    vip: isVipName(n.name),
+    member,
+    candidate,
+    health: n,
+  });
+  const tally = (nodesIn: PoolNodeEntry[]) => ({
+    vip_count: nodesIn.filter((n) => n.vip).length,
+    normal_count: nodesIn.filter((n) => !n.vip).length,
+  });
+
+  const aiNodes = ai.map((n) => toEntry(n, n.in_pool, true));
+  const pool: PoolClassView = {
+    name: 'ai-pool',
+    node_pattern: '美国|🇺🇸|\\bUS',
+    size: 4,
+    per_terminal: true,
+    membership_published: true,
+    member_count: aiNodes.filter((n) => n.member).length,
+    ...tally(aiNodes),
+    nodes: aiNodes,
+  };
+
+  const otherNodes = all.filter((n) => !aiSet.has(n.name)).map((n) => toEntry(n, n.in_pool, true));
+  const other: PoolClassView = {
+    name: '',
+    per_terminal: true,
+    membership_published: true,
+    member_count: otherNodes.filter((n) => n.member).length,
+    ...tally(otherNodes),
+    nodes: otherNodes,
+  };
+
+  const seen = new Set<string>();
+  let vipCount = 0;
+  [...aiNodes, ...otherNodes].forEach((n) => {
+    if (n.vip && !seen.has(n.name)) {
+      seen.add(n.name);
+      vipCount++;
+    }
+  });
+
+  return {
+    generated_at: iso(0),
+    subnet: SUBNET,
+    node_count: all.length,
+    vip: { node_pattern: 'IEPL|专线', nodes: ['northwind/US-LAX-BGP-A'], count: vipCount },
+    pools: [pool],
+    other,
+  };
+}
+
+export type MockPin = { default?: string; pools?: Record<string, string> };
+
+/** 把 mock 的 pin 叠加到一个 terminal 响应上，形状与真实 PUT 的返回一致。 */
+export function applyMockPins(t: TerminalAssignment, pin?: MockPin): TerminalAssignment {
+  if (!pin) return t;
+  const out: TerminalAssignment = { ...t, pools: (t.pools || []).map((p) => ({ ...p })) };
+  if (pin.default) {
+    out.pinned = pin.default;
+    out.group_name = 'fb-pin-' + t.ip;
+    out.primary = { name: pin.default, alive: true };
+  }
+  (out.pools || []).forEach((p) => {
+    const node = pin.pools?.[p.pool];
+    if (node) {
+      p.pinned = node;
+      p.group_name = 'fb-' + p.pool + '-pin-' + t.ip;
+      p.primary = { name: node, alive: true };
+    }
+  });
+  return out;
+}
+
+/** 254 行 /24，与真实 handler 的 host 模式一致。 */
+export function poolTerminals(pins: Record<string, MockPin> = {}): TerminalExitsView {
+  const rows: TerminalExitRow[] = [];
+  const pinRows: TerminalPin[] = [];
+  for (let i = 1; i <= 254; i++) {
+    const ip = '10.1.3.' + i;
+    const t = applyMockPins(terminal(ip), pins[ip]);
+    if (t.pinned) pinRows.push({ ip, class: '', node: t.pinned, applied: true });
+    (t.pools || []).forEach((p) => {
+      if (p.pinned) pinRows.push({ ip, class: p.pool, node: p.pinned, applied: true });
+    });
+    rows.push({
+      ip,
+      match: ip + '/32',
+      bucket: false,
+      default: {
+        primary: t.primary?.name,
+        secondary: t.secondary?.name,
+        group_name: t.group_name,
+        pinned: t.pinned,
+      },
+      pools: (t.pools || []).map((p) => ({
+        pool: p.pool,
+        primary: p.primary?.name,
+        secondary: p.secondary?.name,
+        group_name: p.group_name,
+        pinned: p.pinned,
+      })),
+    });
+  }
+  return {
+    subnet: SUBNET,
+    bucket_mode: false,
+    total: rows.length,
+    pools: ['ai-pool'],
+    pins: pinRows,
+    terminals: rows,
   };
 }

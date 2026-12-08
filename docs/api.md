@@ -106,6 +106,7 @@ Authorization: Bearer <token>
 | GET | `/api/proxies/active` | 数据面活跃状态快照 | ✓ |
 | POST | `/api/proxies/select` | 手动切换 selector 成员 | ✓ |
 | GET | `/api/pools` | 分类池只读配置（gateway.yaml `pools:`） | ✓ |
+| GET | `/api/pools/nodes` | 池节点清单：AI / 非 AI 池下的节点，标注 VIP / 普通 / 候选 | ✓ |
 | GET | `/api/subscriptions` | 订阅列表 | ✓ |
 | POST | `/api/subscriptions` | 新增订阅 | ✓ |
 | PUT | `/api/subscriptions/{name}` | 修改订阅 | ✓ |
@@ -125,6 +126,8 @@ Authorization: Bearer <token>
 | GET | `/api/node/signal` | 探活地址 + watchdog 开关 | ✓ |
 | PUT | `/api/node/signal` | 修改探活地址 / `auto_failover`（重启控制面） | ✓ |
 | GET | `/api/pool/terminal?ip=X` | 查询某 terminal IP 的出口节点 + 健康 | ✓ |
+| GET | `/api/pool/terminals` | 枚举每个路由单元（IP 或 suffix 桶）的 AI / 非 AI 出口 + 当前 pin | ✓ |
+| PUT | `/api/pool/terminal?ip=X` | 钉住某 IP 各类的 primary 出口，写回 gateway.yaml 并热重载 | ✓ |
 | GET | `/api/pool/transitions?limit=N` | 池组成变更审计日志 + 当前隔离名单 | ✓ |
 | POST | `/api/pool/rollback` | 回滚最近 N 次池变更 + 隔离被回滚节点 | ✓ |
 | GET | `/api/notifications/status` | 通知系统配置快照（不含 secret） | ✓ |
@@ -924,6 +927,168 @@ curl -H "Authorization: Bearer ..." \
 - `active_node == ""` 表示这个 terminal 当前两个备份都不可用。配合 `/api/pool/state` 看 emergency 事件，决定是 hot-reload 还是手动改 yaml。
 - HRW 是确定性的——同一 IP + 同一池成员永远同一答案。换池成员后，只有原本被分到被换节点的 terminal 会有新分配。
 
+`pinned`（顶层与 `pools[]` 内都有）：该类的出口被运营方钉住（`gateway.yaml` 的
+`terminal_pins:`）且该 pin 当前生效时，等于 `primary`，`group_name` 也换成
+`fb-pin-*` / `fb-<pool>-pin-*`。钉住只固定 primary；secondary 仍按 HRW + 跨订阅
+选出，节点故障时照常切换。
+
+---
+
+## GET /api/pools/nodes
+
+池节点清单：每个分类池（gateway.yaml `pools:`）下有哪些节点、哪些真正在池里承载
+流量，以及哪些是 VIP。NodeScorer 的健康数据内嵌在每项里。
+
+```bash
+curl -H "Authorization: Bearer ..." "https://<node-ip>:18080/api/pools/nodes"
+```
+
+```json
+{
+  "generated_at": "2026-12-08T10:00:00Z",
+  "subnet": "10.1.2.0/24",
+  "node_count": 42,
+  "vip": {"node_pattern": "美国_(BGP|IEPL)", "nodes": ["hutao/香港_独享"], "count": 6},
+  "pools": [
+    {
+      "name": "ai-pool",
+      "node_pattern": "美国_",
+      "per_terminal": true,
+      "membership_published": true,
+      "member_count": 8,
+      "vip_count": 6,
+      "normal_count": 2,
+      "nodes": [
+        {
+          "name": "hutao/美国_BGP_E",
+          "subscription": "hutao",
+          "type": "trojan",
+          "server": "us01.example.net",
+          "vip": true,
+          "member": true,
+          "candidate": true,
+          "health": {"...": "..."}
+        }
+      ]
+    }
+  ],
+  "other": {"name": "", "per_terminal": true, "membership_published": true, "member_count": 34, "vip_count": 0, "normal_count": 34, "nodes": ["..."]}
+}
+```
+
+字段：
+
+- `pools[]` — 每个 `gateway.yaml` 分类池一项。节点只出现在**第一个认领它**的分类池里。
+- `other` — 没有被任何分类池认领的节点，即默认「非 AI」出口的来源。
+- `nodes[].member` — 当前是否在该类的渲染成员列表里，也就是真正承载该类流量。
+- `nodes[].candidate` — 该类能不能从这个节点取流量；`PUT /api/pool/terminal` 只接受
+  `candidate=true` 的节点。分类池里列出的通常都是候选；`other` 会列出全部未认领节点，
+  其中落在默认池 `node_pattern` 之外的 `candidate=false`（既不会被选中也不能钉）。
+- `membership_published` — 评分器是否已发布该池成员。`false` 时所有节点 `member=false`，
+  这是「还没算」，不是「池为空」。
+- `vip` — 运营方在 `gateway.yaml` 声明的 VIP 口径：`vip.node_pattern`（Go RE2，匹配
+  节点 tag）+ `vip.nodes`（显式名单）。纯分类，不影响数据面。`count` 是去重后的节点数。
+- `node_count` — 当前渲染的节点总数（含未被任何池认领的）。
+
+---
+
+## GET /api/pool/terminals
+
+按**路由单元**枚举每个 IP 的出口：默认（非 AI）类 + 每个 `per_terminal: true` 的分类池。
+`GET /api/pool/terminal?ip=X` 回答「这个人在哪」，这个端点回答「谁在这个刚死的节点上」。
+
+```bash
+curl -H "Authorization: Bearer ..." "https://<node-ip>:18080/api/pool/terminals"
+```
+
+```json
+{
+  "subnet": "10.1.2.0/24",
+  "bucket_mode": false,
+  "total": 254,
+  "pools": ["ai-pool"],
+  "pins": [
+    {"ip": "10.1.2.42", "class": "", "node": "hutao/香港_BGP_A", "applied": true}
+  ],
+  "terminals": [
+    {
+      "ip": "10.1.2.42",
+      "match": "10.1.2.42/32",
+      "bucket": false,
+      "default": {"primary": "hutao/香港_BGP_A", "secondary": "momo/🇭🇰香港06_WD", "group_name": "fb-pin-…", "pinned": "hutao/香港_BGP_A"},
+      "pools": [
+        {"pool": "ai-pool", "primary": "hutao/美国_BGP_E", "secondary": "momo/🇺🇸美国07_WD", "group_name": "fb-ai-pool-p-…"}
+      ]
+    }
+  ]
+}
+```
+
+字段：
+
+- `bucket_mode` — 网段超过 1024 个主机时切 suffix 桶：`total` 为 1024，每行是一个
+  bucket，`ip` 是桶的后缀形式（`bucket: true`），`match` 是 `SRC-IP-SUFFIX` 规则。
+  桶没有唯一主人，行内永远不带 pin。
+- `pins[]` — 配置里的全部 pin。`applied=false` 表示节点当前不在节点列表里（订阅被删/
+  改名），渲染器已跳过它——pin 仍保留在 yaml 里，修好订阅或改 pin 后自动生效。
+- `terminals[].default` / `terminals[].pools[]` — 各分类的 `primary` / `secondary` /
+  `group_name` / `pinned`，与 `GET /api/pool/terminal` 的对应字段同义。
+- `total` 可能很大（桶模式固定 1024），客户端按需分页。
+
+错误：
+- 403/401 同其余 `/api/*`。
+
+---
+
+## PUT /api/pool/terminal?ip=X
+
+钉住某个 IP 在指定分类下的 primary 出口，写回 `gateway.yaml`（`terminal_pins:`）并热重载
+mihomo。只钉 primary：secondary 仍按 HRW + 跨订阅选出，节点故障时自动切换。
+
+```bash
+curl -X PUT -H "Authorization: Bearer ..." -H 'Content-Type: application/json' \
+  -d '{"default":"hutao/香港_BGP_A","pools":{"ai-pool":"hutao/美国_BGP_E"}}' \
+  "https://<node-ip>:18080/api/pool/terminal?ip=10.1.2.42"
+```
+
+请求体（两个字段都可选，**逐类合并**）：
+
+| 字段 | 含义 |
+|---|---|
+| `default` | 默认（非 AI）类的出口节点 tag。`""` = 清除该类 pin，回到自动 HRW |
+| `pools` | 分类池名 → 节点 tag。未出现在 `pools` 里的类保留原 pin；`""` 表示清除 |
+
+合并语义是有意的：一次只提交改动的类，避免一个控制台表单把另一类的 pin 静默清掉。
+
+校验与错误：
+
+- 400：`?ip=` 缺失 / 不是 IPv4 / 不在 `client_subnet` 内（本节点不拦截该源地址，pin 不会有效）。
+- 400：请求体不是合法 JSON，或 `default` 与 `pools` 都没给。
+- 400：节点 tag 当前不存在，或不是该类的候选（见 `GET /api/pools/nodes` 的 `candidate`）。
+- 400：`pools` 里的类名不是已配置的分类池。
+- 409：订阅尚未加载，没有任何节点可供钉住。
+
+成功：200，响应体与 `GET /api/pool/terminal?ip=X` 相同，反映**写入后**的状态
+（含 `pinned` 与新的 `group_name`）。
+
+渲染细节：pin 以精确的 `SRC-IP-CIDR,<ip>/32` 规则排在 per-terminal 单元规则**之前**
+（mihomo 首条匹配），所以钉一个地址不会带走同桶的其余 1023 个地址。pin 指向的节点若
+在之后的渲染中消失，该 pin 会被跳过而不是让整份配置因 `proxy not found` 失败。
+
+`gateway.yaml` 结构：
+
+```yaml
+vip:
+  node_pattern: "美国_(BGP|IEPL)"   # Go RE2，匹配 <订阅>/<节点名>；无可变长断言
+  nodes: ["hutao/香港_独享"]         # 显式名单，与正则取并集
+terminal_pins:
+  - {ip: 10.1.2.42, class: "",        node: "hutao/香港_BGP_A"}
+  - {ip: 10.1.2.42, class: ai-pool,   node: "hutao/美国_BGP_E"}
+```
+
+`class: ""` 是默认（非 AI）类；其他值必须是 `pools[].name`。同一 IP 可以在不同类里各
+钉一个节点。写回走 `configstore`，`subscriptions:` 块原样保留。
+
 ---
 
 ## GET /api/pool/transitions
@@ -1218,7 +1383,24 @@ curl -s $BASE/api/whitelist \
 
 ## 接入变更日志（前端 / 控制平台）
 
-### 2026-11-26（跨境访问日志配置入口）— 当前版本
+### 2026-12-08（池节点清单 + 每 IP 出口查看与钉住）— 当前版本
+
+**新增（非 breaking）**：
+
+- `GET /api/pools/nodes`：每个分类池 / 默认池下的节点，内嵌健康数据，并用
+  `vip` / `member` / `candidate` 区分 VIP、普通、真正在池、仅候选。
+- `GET /api/pool/terminals`：按路由单元枚举每个 IP 的默认与各分类出口，附当前 pin
+  列表（`applied` 标出节点已消失、暂未生效的 pin）。
+- `PUT /api/pool/terminal?ip=X`：钉住某 IP 各类的 primary 出口，写回
+  `gateway.yaml` 的 `terminal_pins:` 并热重载 mihomo。只钉 primary，secondary 仍走
+  HRW + 跨订阅，故障切换不受影响。
+- `gateway.yaml` 新增 `vip:`（`node_pattern` + `nodes`）与 `terminal_pins:`（`ip` /
+  `class` / `node`）两段；`class: ""` 是默认类。
+- `GET /api/pool/terminal` 的顶层与 `pools[]` 增加 `pinned` 字段（钉住生效时等于
+  `primary`，`group_name` 变为 `fb-pin-*` / `fb-<pool>-pin-*`）。
+- 控制台新增「池节点」与「每 IP 出口」两页；后者可直接编辑并热重载。
+
+### 2026-11-26（跨境访问日志配置入口）
 
 **新增（非 breaking）**：
 

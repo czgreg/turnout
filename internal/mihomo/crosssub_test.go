@@ -79,7 +79,7 @@ func TestCrossSubGroups_ReferencedAndBounded(t *testing.T) {
 	outbounds := crossSubOutbounds()
 	alts := r.presentBackups(BackupClassDefault, outbounds)
 
-	groups := r.perTerminalFallbackGroupsFor(crossSubRouting, alts, perTerminalGroupPrefix, "http://probe.test/204", 30)
+	groups := r.perTerminalFallbackGroupsFor(crossSubRouting, alts, perTerminalGroupPrefix, "http://probe.test/204", 30, nil)
 	// Each routing member pairs with one of its subscription's 3 alts.
 	if max := len(crossSubRouting) * 3; len(groups) > max {
 		t.Errorf("emitted %d groups, want ≤ %d (K × backups)", len(groups), max)
@@ -92,7 +92,7 @@ func TestCrossSubGroups_ReferencedAndBounded(t *testing.T) {
 			t.Errorf("group %v pairs one subscription", p)
 		}
 	}
-	rules := r.perTerminalSlicesFor(crossSubRouting, alts, perTerminalGroupPrefix, defaultPool)
+	rules := r.perTerminalSlicesFor(crossSubRouting, alts, perTerminalGroupPrefix, defaultPool, nil)
 	for _, rule := range rules[:len(rules)-1] {
 		parts := strings.Split(rule, ",")
 		if !emitted[parts[len(parts)-1]] {

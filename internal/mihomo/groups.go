@@ -195,7 +195,8 @@ func (r *Renderer) buildProxyGroups(outbounds []subscribe.Outbound) []map[string
 		})
 		if p.PerTerminalEnabled() && r.node.ClientSubnet != "" {
 			groups = append(groups, r.perTerminalFallbackGroupsFor(
-				members, r.presentBackups(p.Name, outbounds), poolGroupPrefix(p.Name), probeURL, intervalSec)...)
+				members, r.presentBackups(p.Name, outbounds), poolGroupPrefix(p.Name), probeURL, intervalSec,
+				r.pinsForClass(p.Name, outbounds))...)
 		}
 	}
 

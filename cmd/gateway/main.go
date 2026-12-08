@@ -158,6 +158,7 @@ func main() {
 		WithNode(cfg.Node).
 		WithSubscriptions(cfg.Subscriptions).
 		WithPools(cfg.Pools).
+		WithTerminalPins(cfg.TerminalPins).
 		WithLoadBalance(cfg.LoadBalance.PerTerminal)
 	// Manual mode: pin the per-terminal routing set to the operator-owned
 	// PoolMembers list before any render runs. This protects against the

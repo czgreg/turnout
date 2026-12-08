@@ -55,6 +55,17 @@ func (b *blockingRenderer) AssignmentForIP(_ string, _ []subscribe.Outbound) ([]
 func (b *blockingRenderer) PoolAssignmentForIP(_ string, _ string, _ []subscribe.Outbound) ([]string, bool) {
 	return nil, false
 }
+func (b *blockingRenderer) ClassMembers(_ string, _ []subscribe.Outbound) []string { return nil }
+func (b *blockingRenderer) ClassCandidates(_ string, _ []subscribe.Outbound) []string {
+	return nil
+}
+func (b *blockingRenderer) AssignmentForKey(_ string, _ string, _ string, _ []subscribe.Outbound) []string {
+	return nil
+}
+func (b *blockingRenderer) SetTerminalPins(_ []config.TerminalPin) {}
+func (b *blockingRenderer) HasTag(_ string, _ []subscribe.Outbound) bool {
+	return false
+}
 
 // refreshFixture wires a Server with no subscriptions (so Refresh is a
 // no-op), a blocking renderer, and a Controller pointed at a stub clash-api

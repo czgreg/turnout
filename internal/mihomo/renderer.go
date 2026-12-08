@@ -106,6 +106,21 @@ type Renderer struct {
 	// secondary from another subscription lets mihomo's fallback alive bit
 	// move a terminal off a dead ingress without a reload.
 	backups map[string]map[string][]string
+	// terminalPins pins a terminal IP's PRIMARY egress per class ("" =
+	// default class, else a class pool name). Keyed class → ip → node tag.
+	// Set from gateway.yaml terminal_pins via WithTerminalPins /
+	// SetTerminalPins; a pin whose node is not in the current outbound set is
+	// skipped at render time (emitting it would make mihomo reject the whole
+	// config with "proxy not found").
+	//
+	// Pins are exact: one SRC-IP-CIDR /32 rule per pinned IP, emitted ahead
+	// of the per-unit rules. That is deliberate — in suffix-bucket mode a
+	// unit covers 1024 addresses, so expressing a pin as a unit assignment
+	// would move every neighbour in the bucket onto the operator's node.
+	//
+	// Guarded by stateMu like routingMembers, and copied by value into the
+	// render clone (the map itself is never mutated after construction).
+	terminalPins map[string]map[string]string
 	// probeListener toggles emission of the turnout-probe HTTP listener +
 	// probe-out selector group used by nodescorer's per-node site probes.
 	probeListener bool
@@ -292,6 +307,22 @@ func (r *Renderer) RenderWithPools(outbounds []subscribe.Outbound, defaultPool, 
 func (r *Renderer) SetRoutingMembers(members []string) {
 	r.stateMu.Lock()
 	r.routingMembers = append([]string(nil), members...)
+	r.stateMu.Unlock()
+}
+
+// WithTerminalPins seeds the per-IP egress pins at construction time.
+func (r *Renderer) WithTerminalPins(pins []config.TerminalPin) *Renderer {
+	r.terminalPins = config.PinsByClass(pins)
+	return r
+}
+
+// SetTerminalPins re-seats the per-IP pins after an operator edit through
+// PUT /api/pool/terminal. Without this the next render (which reads the
+// receiver's field) would keep emitting the previous set.
+func (r *Renderer) SetTerminalPins(pins []config.TerminalPin) {
+	next := config.PinsByClass(pins)
+	r.stateMu.Lock()
+	r.terminalPins = next
 	r.stateMu.Unlock()
 }
 

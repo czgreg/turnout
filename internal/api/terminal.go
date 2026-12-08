@@ -21,7 +21,12 @@ type TerminalAssignment struct {
 	ActiveNode string            `json:"active_node,omitempty"` // which one is actually carrying traffic right now ("primary" | "secondary" | "")
 	GroupName  string            `json:"group_name,omitempty"`  // e.g. fb-p-1a2b3c4d5e6f — present when InSubnet
 	PoolMode   string            `json:"pool_mode"`             // "manual" | "auto" | other
-	Hint       string            `json:"hint,omitempty"`        // operator-facing diagnostic note
+	// Pinned is the operator-pinned node for the default (non-AI) class, when
+	// a pin is configured AND its node is present in the current render. Set
+	// it back to "" (PUT /api/pool/terminal {"default": ""}) to return the
+	// terminal to automatic HRW assignment.
+	Pinned string `json:"pinned,omitempty"`
+	Hint   string `json:"hint,omitempty"` // operator-facing diagnostic note
 	// Pools lists per-class egresses for class pools configured with
 	// per_terminal: true (e.g. ai-pool). The top-level Primary/Secondary
 	// above describe the default "other" class.
@@ -36,7 +41,9 @@ type TerminalPoolAssignment struct {
 	Primary    *terminalNodeView `json:"primary,omitempty"`
 	Secondary  *terminalNodeView `json:"secondary,omitempty"`
 	ActiveNode string            `json:"active_node,omitempty"`
-	Hint       string            `json:"hint,omitempty"`
+	// Pinned mirrors TerminalAssignment.Pinned for this class.
+	Pinned string `json:"pinned,omitempty"`
+	Hint   string `json:"hint,omitempty"`
 }
 
 // terminalNodeView is the per-node detail surfaced for primary / secondary
@@ -74,7 +81,13 @@ func (s *Server) handlePoolTerminal(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
+	writeJSON(w, http.StatusOK, s.terminalAssignment(ip))
+}
 
+// terminalAssignment builds the GET /api/pool/terminal body (also returned by
+// PUT /api/pool/terminal, so an edit answers with the resulting state rather
+// than a bare 200 the console would have to re-fetch).
+func (s *Server) terminalAssignment(ip string) TerminalAssignment {
 	outbounds := s.deps.Subscribe.AllOutbounds()
 	assigned, inSubnet := s.deps.Renderer.AssignmentForIP(ip, outbounds)
 
@@ -91,13 +104,11 @@ func (s *Server) handlePoolTerminal(w http.ResponseWriter, r *http.Request) {
 		// mihomo rule fallback (MATCH,default-pool), which never gets a chance to
 		// apply and sent operators looking at the wrong layer.
 		resp.Hint = "ip is outside client_subnet — this node does not intercept traffic from it; packets the firewall diverts here are forwarded back out the default route untouched"
-		writeJSON(w, http.StatusOK, resp)
-		return
+		return resp
 	}
 	if len(assigned) == 0 {
 		resp.Hint = "routing pool is empty — no per-terminal fallback group rendered"
-		writeJSON(w, http.StatusOK, resp)
-		return
+		return resp
 	}
 	// Large subnets pin per address block, not per host — the renderer
 	// owns that mapping, so ask it rather than rebuilding the name. The
@@ -106,13 +117,28 @@ func (s *Server) handlePoolTerminal(w http.ResponseWriter, r *http.Request) {
 	// with per_terminal off, traffic goes through default-pool and the
 	// name would refer to a group that does not exist.
 	if s.deps.Cfg.LoadBalance.PerTerminal {
-		resp.GroupName = mihomo.PerTerminalGroupName(ip, s.deps.Cfg.Node.ClientSubnet, assigned)
+		// A pinned terminal is carried by its pin group, not by the pair group
+		// its HRW assignment would have produced — report the group mihomo
+		// actually matched, or the console names a group that does not exist.
+		if pin := s.pinFor(mihomo.BackupClassDefault, ip); pin != "" && assigned[0] == pin {
+			resp.Pinned = pin
+			resp.GroupName = mihomo.PinGroupName(mihomo.BackupClassDefault, ip, pin)
+		} else {
+			resp.GroupName = mihomo.PerTerminalGroupName(ip, s.deps.Cfg.Node.ClientSubnet, assigned)
+		}
 	}
 
-	snap := s.deps.NodeScorer.GetSnapshot()
-	byName := make(map[string]*nodescorer.NodeHealth, len(snap.Nodes))
-	for i := range snap.Nodes {
-		byName[snap.Nodes[i].Name] = &snap.Nodes[i]
+	byName := make(map[string]*nodescorer.NodeHealth)
+	// The scorer runs only under mihomo + node_qualify.enabled. GET guards
+	// this with a 503, but PUT /api/pool/terminal reuses this builder to
+	// answer with the resulting state and must not panic on a node that has
+	// no scorer.
+	if s.deps.NodeScorer != nil {
+		snap := s.deps.NodeScorer.GetSnapshot()
+		byName = make(map[string]*nodescorer.NodeHealth, len(snap.Nodes))
+		for i := range snap.Nodes {
+			byName[snap.Nodes[i].Name] = &snap.Nodes[i]
+		}
 	}
 
 	makeView := func(name string) *terminalNodeView {
@@ -164,6 +190,10 @@ func (s *Server) handlePoolTerminal(w http.ResponseWriter, r *http.Request) {
 		if len(classAssigned) > 1 {
 			pa.Secondary = makeView(classAssigned[1])
 		}
+		if pin := s.pinFor(p.Name, ip); pin != "" && classAssigned[0] == pin {
+			pa.Pinned = pin
+			pa.GroupName = mihomo.PinGroupName(p.Name, ip, pin)
+		}
 		switch {
 		case pa.Primary != nil && pa.Primary.Alive:
 			pa.ActiveNode = "primary"
@@ -175,5 +205,5 @@ func (s *Server) handlePoolTerminal(w http.ResponseWriter, r *http.Request) {
 		}
 		resp.Pools = append(resp.Pools, pa)
 	}
-	writeJSON(w, http.StatusOK, resp)
+	return resp
 }
