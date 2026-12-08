@@ -1385,6 +1385,9 @@ curl -s $BASE/api/whitelist \
 
 ### 2026-12-08（池节点清单 + 每 IP 出口查看与钉住）— 当前版本
 
+面向外部对接平台的逐条变更说明（字段表、示例、错误码、兼容与回滚）见
+[integration-2026-12-08.md](integration-2026-12-08.md)。
+
 **新增（非 breaking）**：
 
 - `GET /api/pools/nodes`：每个分类池 / 默认池下的节点，内嵌健康数据，并用
