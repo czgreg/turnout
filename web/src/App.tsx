@@ -27,6 +27,8 @@ import {
   IconSettings,
   IconNotification,
   IconFile,
+  IconApps,
+  IconUserGroup,
 } from '@arco-design/web-react/icon';
 import * as api from './api';
 import { ApiError } from './api';
@@ -40,6 +42,8 @@ import Nodes from './pages/Nodes';
 import Subscriptions from './pages/Subscriptions';
 import WhitelistPage from './pages/Whitelist';
 import Terminal from './pages/Terminal';
+import PoolInventory from './pages/PoolInventory';
+import TerminalExits from './pages/TerminalExits';
 import TransitionsPage from './pages/Transitions';
 import NetworkPage from './pages/Network';
 import NotificationsPage from './pages/Notifications';
@@ -53,6 +57,8 @@ const VIEWS = [
   { key: 'subs', title: '订阅管理', desc: '机场订阅与周期刷新', icon: <IconLink /> },
   { key: 'whitelist', title: '分流白名单', desc: '哪些域名/应用走默认池或分类池，其余一律交回防火墙', icon: <IconSafe /> },
   { key: 'terminal', title: '终端查询', desc: '按员工 IP 查默认与分类出口 —— 报「慢 / 打不开」时的第一入口', icon: <IconSearch /> },
+  { key: 'exits', title: '每 IP 出口', desc: '逐个 IP 查看并修改 AI / 普通出口，改动落 gateway.yaml', icon: <IconUserGroup /> },
+  { key: 'poolnodes', title: '池节点', desc: 'AI 池与非 AI 池下的节点，区分 VIP 与普通', icon: <IconApps /> },
   { key: 'network', title: '网段设置', desc: '被引流的办公网段 —— 改完会重建防火墙规则', icon: <IconSettings /> },
   { key: 'notifications', title: '通知设置', desc: '飞书机器人与此前的推送记录', icon: <IconNotification /> },
   { key: 'xborder', title: '跨境访问日志', desc: '每条经海外节点的访问发一条记录到 syslog 服务器', icon: <IconFile /> },
@@ -260,6 +266,8 @@ export default function App() {
           {view === 'subs' && <Subscriptions snap={snap} reload={() => loadAll(true)} />}
           {view === 'whitelist' && <WhitelistPage snap={snap} reload={() => loadAll(true)} onNavigate={go} />}
           {view === 'terminal' && <Terminal snap={snap} />}
+          {view === 'exits' && <TerminalExits />}
+          {view === 'poolnodes' && <PoolInventory />}
           {view === 'transitions' && <TransitionsPage snap={snap} />}
           {view === 'network' && <NetworkPage snap={snap} reload={() => loadAll(true)} />}
           {view === 'notifications' && <NotificationsPage />}

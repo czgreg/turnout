@@ -110,6 +110,27 @@ type Renderer interface {
 	// members or the IP is outside client_subnet. Used by
 	// /api/pool/terminal to report per-class egresses.
 	PoolAssignmentForIP(ip, pool string, outbounds []subscribe.Outbound) ([]string, bool)
+
+	// ClassMembers / ClassCandidates expose one class's rendered members and
+	// its wider candidate set. Members carry traffic; candidates are what the
+	// console offers for pinning. Used by /api/pools/nodes.
+	ClassMembers(class string, outbounds []subscribe.Outbound) []string
+	ClassCandidates(class string, outbounds []subscribe.Outbound) []string
+
+	// AssignmentForKey resolves one routing unit's [primary, secondary] for a
+	// class. Key is the renderer's own unit key (an IP in host mode, "s<addr>"
+	// for a suffix bucket), so /api/pool/terminals lists exactly what the
+	// rendered rules match. ip is "" for bucket units.
+	AssignmentForKey(class, key, ip string, outbounds []subscribe.Outbound) []string
+
+	// SetTerminalPins re-seats the per-IP egress pins after
+	// PUT /api/pool/terminal, so the following re-render publishes them.
+	SetTerminalPins(pins []config.TerminalPin)
+
+	// HasTag reports whether a node tag is currently rendered. Used to validate
+	// a pin before persisting it — an unknown tag makes mihomo reject the whole
+	// config.
+	HasTag(tag string, outbounds []subscribe.Outbound) bool
 }
 
 type Server struct {
@@ -151,6 +172,9 @@ func NewServer(deps Deps) *Server {
 	// Read-only class-pool config (gateway.yaml `pools:`). Live members are
 	// in /api/proxies/active's pools[]; the console joins the two by name.
 	mux.HandleFunc("GET /api/pools", s.auth(s.handlePoolsGet))
+	// Node inventory per class with VIP classification and health — the
+	// "what do we have" page. See poolnodes.go.
+	mux.HandleFunc("GET /api/pools/nodes", s.auth(s.handlePoolNodes))
 
 	mux.HandleFunc("GET /api/whitelist", s.auth(s.handleWhitelistGet))
 	mux.HandleFunc("PUT /api/whitelist", s.auth(s.handleWhitelistPut))
@@ -195,6 +219,10 @@ func NewServer(deps Deps) *Server {
 	// (current K), /api/nodes/health (current pool by in_pool:true), and
 	// /api/pool/transitions (audit log).
 	mux.HandleFunc("GET /api/pool/terminal", s.auth(s.handlePoolTerminal))
+	// Whole-subnet enumeration (every routing unit + its AI / non-AI egress)
+	// and the per-IP pin write path. See poolnodes.go.
+	mux.HandleFunc("GET /api/pool/terminals", s.auth(s.handlePoolTerminals))
+	mux.HandleFunc("PUT /api/pool/terminal", s.auth(s.handlePoolTerminalPut))
 	mux.HandleFunc("GET /api/pool/transitions", s.auth(s.handlePoolTransitions))
 	mux.HandleFunc("POST /api/pool/rollback", s.auth(s.handlePoolRollback))
 

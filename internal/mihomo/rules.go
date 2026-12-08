@@ -298,7 +298,8 @@ func (r *Renderer) buildRules(outbounds []subscribe.Outbound) ([]string, map[str
 			len(members) >= perTerminalFallbackDepth
 		subName := "perterm-" + p.Name
 		if classPerTerm {
-			if slices := r.perTerminalSlicesFor(members, r.presentBackups(p.Name, outbounds), poolGroupPrefix(p.Name), p.Name); len(slices) > 0 {
+			if slices := r.perTerminalSlicesFor(members, r.presentBackups(p.Name, outbounds), poolGroupPrefix(p.Name), p.Name,
+				r.pinsForClass(p.Name, outbounds)); len(slices) > 0 {
 				subRules[subName] = append([]string{quicRejectRule}, slices...)
 			} else {
 				classPerTerm = false

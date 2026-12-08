@@ -434,3 +434,24 @@ xborder_log:
   app_name: turnout-xborder
   poll_interval: 1s        # /connections 采样间隔；结束时间与字节数以最后一次采样为准
   queue_size: 10000        # 内存队列；满了丢最旧的，接收端表现为 seq 跳号
+
+# ─────────────────────────────────────────────────────────────
+# VIP 标记 + 终端出口钉住 —— [新] 见 docs/api.md
+# ─────────────────────────────────────────────────────────────
+#
+# vip：纯展示分类，控制台用它把 VIP 节点和普通节点分开。两个选择器取并集：
+# node_pattern（Go RE2，匹配 "<订阅>/<节点名>"；不支持 lookahead/lookbehind）
+# 和显式名单 nodes。数据面完全不受影响 —— 刻意不从订阅名推导，机场改名不会
+# 让半个池子悄悄变成 VIP。
+vip:
+  node_pattern: ""         # 例如 "美国_(BGP|IEPL)"
+  nodes: []                # 例如 ["hutao/香港_独享"]
+
+# terminal_pins：按 IP 钉住某个分类的 primary 出口（控制台「每 IP 出口」页写入）。
+# class: "" 是默认（非 AI）类；其他值必须是 pools[].name。secondary 不钉，仍按
+# HRW + 跨订阅选出，所以钉住不会让终端失去故障切换。节点 tag 必须存在于当前
+# 订阅里，否则渲染时跳过（不会让 mihomo 因 proxy not found 拒绝整份配置）。
+# 注意：控制台写回本文件时保留 subscriptions: 原样，本节由 API 维护。
+terminal_pins: []
+#  - {ip: 10.1.2.42, class: "",       node: "hutao/香港_BGP_A"}
+#  - {ip: 10.1.2.42, class: ai-pool,  node: "hutao/美国_BGP_E"}

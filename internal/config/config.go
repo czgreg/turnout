@@ -47,6 +47,17 @@ type Config struct {
 	// passing chatgpt.com / claude.ai probes qualify).
 	Pools []PoolConfig `yaml:"pools"`
 
+	// VIP classifies a subset of airport nodes as VIP for the console and the
+	// per-IP pool report. Read-only classification — nothing in the data path
+	// consults it. See terminalpins.go.
+	VIP VIPConfig `yaml:"vip,omitempty"`
+
+	// TerminalPins pins a terminal IP's primary egress per class ("" =
+	// default/other class, else a pools[].name). The secondary stays
+	// HRW-assigned so the terminal keeps its failover. Written by
+	// PUT /api/pool/terminal. See terminalpins.go.
+	TerminalPins []TerminalPin `yaml:"terminal_pins,omitempty"`
+
 	// Capacity holds the single-node user-capacity ceiling measured by an
 	// offline stress test (scripts/stress.sh). These are STATIC operator-
 	// supplied numbers — turnout-gateway does not measure them at runtime
@@ -1524,6 +1535,14 @@ func Load(path string) (*Config, error) {
 		}
 	}
 	if err := c.validatePools(); err != nil {
+		return nil, err
+	}
+	// Both run after validatePools: a terminal pin may name a class pool,
+	// and validatePools is what rejects duplicate/unnamed ones.
+	if err := c.validateVIP(); err != nil {
+		return nil, err
+	}
+	if err := c.validateTerminalPins(); err != nil {
 		return nil, err
 	}
 	if err := c.validateXBorderLog(); err != nil {

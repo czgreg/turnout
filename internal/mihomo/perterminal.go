@@ -248,6 +248,58 @@ func pairFor(key string, members []string, alts map[string][]string) []string {
 	return hrwTopN(key, members, perTerminalFallbackDepth)
 }
 
+// pairForPinned is pairFor with the primary replaced by an operator-pinned
+// node. The secondary is drawn exactly as the unpinned path draws it — same
+// HRW key, same cross-subscription preference — so pinning a node does not
+// also cost the terminal its ingress-diverse failover. The pinned node is
+// excluded from the candidate list so a pin can never produce [X, X].
+//
+// key is the terminal IP rather than its per-term unit: a pin is per address,
+// and in suffix-bucket mode the unit key would make a pinned terminal's
+// secondary depend on its 1024-address bucket instead of on itself.
+//
+// Returns a one-member pair only when the class has no other present node,
+// which keeps the operator's choice in force rather than silently dropping
+// the pin (a fallback group with one member is legal in mihomo).
+func pairForPinned(key string, members []string, alts map[string][]string, pinned string) []string {
+	if cand := withoutTag(alts[SubscriptionOf(pinned)], pinned); len(cand) > 0 {
+		return []string{pinned, hrwTopN(key, cand, 1)[0]}
+	}
+	if rest := withoutTag(members, pinned); len(rest) > 0 {
+		return []string{pinned, hrwTopN(key, rest, 1)[0]}
+	}
+	return []string{pinned}
+}
+
+// withoutTag returns members minus tag, preserving order. Returns nil when
+// tag is the only member (callers then fall through to the next source).
+func withoutTag(members []string, tag string) []string {
+	out := make([]string, 0, len(members))
+	for _, m := range members {
+		if m != tag {
+			out = append(out, m)
+		}
+	}
+	if len(out) == len(members) {
+		return members
+	}
+	return out
+}
+
+// pinGroupSuffix is the group-name suffix for a pinned terminal. It covers
+// the IP AND the node, so repinning a terminal to another node produces a
+// different group name — the same property pairGroupSuffix has for HRW pairs,
+// and the reason an operator can tell a new pin from a stale one in a diff.
+func pinGroupSuffix(ip, pinned string) string {
+	h := fnv.New64a()
+	_, _ = h.Write([]byte("pin"))
+	_, _ = h.Write([]byte{0})
+	_, _ = h.Write([]byte(ip))
+	_, _ = h.Write([]byte{0})
+	_, _ = h.Write([]byte(pinned))
+	return fmt.Sprintf("pin-%012x", splitmix64(h.Sum64())&0xffffffffffff)
+}
+
 // perTerminalSlices returns the `perterm` sub-rule body. Every unit in the
 // client subnet maps to the fallback group that carries its HRW pair, and
 // the MATCH fallback at the end catches sources outside the subnet.
@@ -256,7 +308,64 @@ func pairFor(key string, members []string, alts map[string][]string) []string {
 // with empty outbounds, or unconfigured perTerminal); the caller then
 // falls back to a single default-pool MATCH rule.
 func (r *Renderer) perTerminalSlices(outbounds []subscribe.Outbound) []string {
-	return r.perTerminalSlicesFor(r.perTerminalMembers(outbounds), r.presentBackups(BackupClassDefault, outbounds), perTerminalGroupPrefix, defaultPool)
+	return r.perTerminalSlicesFor(
+		r.perTerminalMembers(outbounds),
+		r.presentBackups(BackupClassDefault, outbounds),
+		perTerminalGroupPrefix, defaultPool,
+		r.pinsForClass(BackupClassDefault, outbounds),
+	)
+}
+
+// pinsForClass returns ip → pinned node for one class, dropping pins whose
+// node is not in this render's outbounds. A pin's node can vanish when the
+// operator deletes or renames a subscription; keeping the pin would emit a
+// fallback group referencing a proxy that does not exist, and mihomo rejects
+// the entire config with "proxy not found" — the failure mode that would take
+// the whole data plane down over one stale yaml line.
+//
+// Locked read: PUT /api/pool/terminal calls SetTerminalPins concurrently with
+// the scorer's render goroutine.
+func (r *Renderer) pinsForClass(class string, outbounds []subscribe.Outbound) map[string]string {
+	if len(outbounds) == 0 {
+		return nil
+	}
+	r.stateMu.RLock()
+	pins := r.terminalPins[class]
+	r.stateMu.RUnlock()
+	if len(pins) == 0 {
+		return nil
+	}
+	present := make(map[string]bool, len(outbounds))
+	for _, o := range outbounds {
+		if t := o.Tag(); t != "" {
+			present[t] = true
+		}
+	}
+	out := make(map[string]string, len(pins))
+	for ip, node := range pins {
+		if present[node] {
+			out[ip] = node
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+// pinnedIPs returns the pins' IPs in sorted order so the rendered rule list is
+// stable across renders (Go map iteration is randomised, and a churning rule
+// order makes every operator diff noisy).
+func pinnedIPs(pins map[string]string) []string {
+	if len(pins) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(pins))
+	for ip := range pins {
+		out = append(out, ip)
+	}
+	sort.Strings(out)
+	return out
 }
 
 // perTerminalSlicesFor is the generalized body of a per-term sub-rule: one
@@ -268,7 +377,7 @@ func (r *Renderer) perTerminalSlices(outbounds []subscribe.Outbound) []string {
 // One rule per UNIT (up to 1024), but only one GROUP per distinct
 // [primary, secondary] pair — many units share a pair and therefore share
 // a group. Rules are cheap; health-checked groups are not.
-func (r *Renderer) perTerminalSlicesFor(members []string, alts map[string][]string, groupPrefix, fallbackGroup string) []string {
+func (r *Renderer) perTerminalSlicesFor(members []string, alts map[string][]string, groupPrefix, fallbackGroup string, pins map[string]string) []string {
 	// Need at least perTerminalFallbackDepth members to form a useful
 	// fallback chain. Callers check the same condition before emitting the
 	// SRC-IP rules, so the two never diverge.
@@ -279,7 +388,12 @@ func (r *Renderer) perTerminalSlicesFor(members []string, alts map[string][]stri
 	if len(units) == 0 {
 		return nil
 	}
-	rules := make([]string, 0, len(units)+1)
+	rules := make([]string, 0, len(units)+len(pins)+1)
+	// Pins first: mihomo rules are first-match, so an exact /32 for a pinned
+	// terminal must precede the unit rule that would otherwise claim it.
+	for _, ip := range pinnedIPs(pins) {
+		rules = append(rules, fmt.Sprintf("SRC-IP-CIDR,%s/32,%s%s", ip, groupPrefix, pinGroupSuffix(ip, pins[ip])))
+	}
 	for _, u := range units {
 		suffix := pairGroupSuffix(pairFor(u.key, members, alts))
 		rules = append(rules, fmt.Sprintf("%s,%s,%s%s", u.ruleType, u.match, groupPrefix, suffix))
@@ -301,14 +415,19 @@ func (r *Renderer) perTerminalSlicesFor(members []string, alts map[string][]stri
 // is exactly why the group count must stay bounded by K(K-1) ordered
 // pairs.
 func (r *Renderer) perTerminalFallbackGroups(outbounds []subscribe.Outbound, probeURL string, intervalSec int) []map[string]any {
-	return r.perTerminalFallbackGroupsFor(r.perTerminalMembers(outbounds), r.presentBackups(BackupClassDefault, outbounds), perTerminalGroupPrefix, probeURL, intervalSec)
+	return r.perTerminalFallbackGroupsFor(
+		r.perTerminalMembers(outbounds),
+		r.presentBackups(BackupClassDefault, outbounds),
+		perTerminalGroupPrefix, probeURL, intervalSec,
+		r.pinsForClass(BackupClassDefault, outbounds),
+	)
 }
 
 // perTerminalFallbackGroupsFor emits one fallback group per distinct
 // [primary, secondary] pair named groupPrefix+p-<hash>, each containing
 // its two members in pairFor order. Shared by the default class and class
 // pools so their failover semantics stay identical.
-func (r *Renderer) perTerminalFallbackGroupsFor(members []string, alts map[string][]string, groupPrefix, probeURL string, intervalSec int) []map[string]any {
+func (r *Renderer) perTerminalFallbackGroupsFor(members []string, alts map[string][]string, groupPrefix, probeURL string, intervalSec int, pins map[string]string) []map[string]any {
 	if len(members) < perTerminalFallbackDepth {
 		// Need at least perTerminalFallbackDepth members to form a useful
 		// fallback chain. perTerminalSlicesFor checks the same condition, so
@@ -346,6 +465,27 @@ func (r *Renderer) perTerminalFallbackGroupsFor(members []string, alts map[strin
 			"lazy":     true,
 		})
 	}
+	// Pin groups. Both groups are keyed by IP + pinned node, not by the
+	// operator-facing pair suffix, so two terminals pinned to different nodes
+	// never collapse into one group; a pin that happens to produce the same
+	// pair as an HRW unit gets its own group anyway, which costs one health
+	// check and keeps `pin` visible in the group list.
+	for _, ip := range pinnedIPs(pins) {
+		pinned := pins[ip]
+		suffix := pinGroupSuffix(ip, pinned)
+		if seen[suffix] {
+			continue
+		}
+		seen[suffix] = true
+		out = append(out, map[string]any{
+			"name":     groupPrefix + suffix,
+			"type":     "fallback",
+			"proxies":  pairForPinned(ip, members, alts, pinned),
+			"url":      probeURL,
+			"interval": intervalSec,
+			"lazy":     true,
+		})
+	}
 	return out
 }
 
@@ -377,6 +517,9 @@ func (r *Renderer) AssignmentForIP(ip string, outbounds []subscribe.Outbound) ([
 		return nil, false
 	}
 	key := perTerminalKey(ip, r.node.ClientSubnet)
+	if pinned := r.pinnedNode(BackupClassDefault, ip, outbounds); pinned != "" {
+		return pairForPinned(ip, members, r.lockedPresentBackups(BackupClassDefault, outbounds), pinned), true
+	}
 	if len(members) < perTerminalFallbackDepth {
 		// No group is rendered below the fallback depth; report the lone
 		// member as the egress the MATCH fallback would pick.
@@ -450,10 +593,38 @@ func (r *Renderer) PoolAssignmentForIP(ip, pool string, outbounds []subscribe.Ou
 		return nil, false
 	}
 	key := perTerminalKey(ip, r.node.ClientSubnet)
+	if pinned := r.pinnedNode(pool, ip, outbounds); pinned != "" {
+		return pairForPinned(ip, members, r.lockedPresentBackups(pool, outbounds), pinned), true
+	}
 	if len(members) < perTerminalFallbackDepth {
 		return hrwTopN(key, members, len(members)), true
 	}
 	return pairFor(key, members, r.lockedPresentBackups(pool, outbounds)), true
+}
+
+// pinnedNode returns the operator-pinned node for (class, ip) when that node
+// is present in the current outbound set, else "". Mirrors the renderer's
+// filter: a pin whose node disappeared is reported as unapplied rather than
+// as the terminal's egress.
+func (r *Renderer) pinnedNode(class, ip string, outbounds []subscribe.Outbound) string {
+	pins := r.pinsForClass(class, outbounds)
+	return pins[ip]
+}
+
+// PinGroupName is the fallback-group name a pin produces, or "" when class
+// is not a real pool and not the default class. pool "" means the default
+// class; any other value must be a pools[].name.
+//
+// Exported so /api/pool/terminal reports the same name the renderer emits —
+// the same contract PerTerminalGroupName has for unpinned terminals.
+func PinGroupName(pool, ip, pinned string) string {
+	if ip == "" || pinned == "" {
+		return ""
+	}
+	if pool == BackupClassDefault {
+		return perTerminalGroupPrefix + pinGroupSuffix(ip, pinned)
+	}
+	return poolGroupPrefix(pool) + pinGroupSuffix(ip, pinned)
 }
 
 // ptUnit is one per-terminal routing unit: the rule that matches its
@@ -680,4 +851,140 @@ func hrwPick(ip string, members []string) string {
 		return ""
 	}
 	return r[0]
+}
+
+// TerminalUnit is one per-terminal routing unit as rendered: a single host
+// ("SRC-IP-CIDR,10.1.3.42/32") in host mode, or a 1024-address suffix bucket
+// ("SRC-IP-SUFFIX,0.0.1.126/10") once the client subnet is too large.
+//
+// Exported so /api/pool/terminals can enumerate exactly what the renderer
+// matched, instead of re-deriving the bucket maths and drifting from it.
+type TerminalUnit struct {
+	RuleType string `json:"rule_type"`
+	Match    string `json:"match"`
+	// Key seeds HRW and names the group (see assignmentForKey).
+	Key string `json:"key"`
+	// IP is the address form: the host itself, or the bucket's dotted suffix.
+	IP     string `json:"ip"`
+	Bucket bool   `json:"bucket"`
+}
+
+// TerminalUnits enumerates the client subnet's routing units. nil when the
+// subnet is unset/unparsable or IPv6.
+func TerminalUnits(cidr string) []TerminalUnit {
+	units := perTerminalUnits(cidr)
+	out := make([]TerminalUnit, 0, len(units))
+	for _, u := range units {
+		tu := TerminalUnit{RuleType: u.ruleType, Match: u.match, Key: u.key, IP: u.key}
+		if u.ruleType == "SRC-IP-SUFFIX" {
+			tu.Bucket = true
+			tu.IP = strings.TrimPrefix(u.key, "s")
+		}
+		out = append(out, tu)
+	}
+	return out
+}
+
+// ClassMembers returns the rendered member list for one class: "" for the
+// default (other) class, else a pools[].name. Empty when the class has no
+// present members — for a class pool that means the scorer has not published
+// membership yet, NOT that the pool is empty.
+func (r *Renderer) ClassMembers(class string, outbounds []subscribe.Outbound) []string {
+	if class == BackupClassDefault {
+		r.stateMu.RLock()
+		routing := append([]string(nil), r.routingMembers...)
+		r.stateMu.RUnlock()
+		members := r.intersectWithPresent(routing, outbounds)
+		if len(members) == 0 {
+			members = r.defaultPoolMembers(outbounds)
+		}
+		return members
+	}
+	r.stateMu.RLock()
+	wanted := append([]string(nil), r.poolMembers[class]...)
+	r.stateMu.RUnlock()
+	return r.intersectWithPresent(wanted, outbounds)
+}
+
+// ClassCandidates returns every node the class may draw from: the pool's own
+// node_pattern when set, else the default-pool members. This is the set the
+// console offers for pinning, so it is deliberately wider than
+// ClassMembers (which is the scored subset that currently carries traffic).
+func (r *Renderer) ClassCandidates(class string, outbounds []subscribe.Outbound) []string {
+	tags := nodeTags(outbounds)
+	if class == BackupClassDefault {
+		return r.defaultPoolMembers(outbounds)
+	}
+	for _, p := range r.pools {
+		if p.Name != class {
+			continue
+		}
+		baseline := r.defaultPoolMembers(outbounds)
+		if p.NodePattern != "" {
+			cand := filterByPattern(tags, p.NodePattern)
+			if len(cand) > 0 {
+				return cand
+			}
+		}
+		return baseline
+	}
+	return nil
+}
+
+// assignmentForKey resolves [primary, secondary] for one routing unit of one
+// class, honoring an operator pin for ip (empty ip = bucket unit, never
+// pinned). Mirrors perTerminalSlicesFor + perTerminalFallbackGroupsFor so the
+// API's report and the rendered config agree.
+func (r *Renderer) assignmentForKey(class, key, ip string, outbounds []subscribe.Outbound) []string {
+	members := r.ClassMembers(class, outbounds)
+	if len(members) == 0 {
+		return nil
+	}
+	alts := r.lockedPresentBackups(class, outbounds)
+	if pinned := r.pinnedNode(class, ip, outbounds); pinned != "" {
+		return pairForPinned(ip, members, alts, pinned)
+	}
+	if len(members) < perTerminalFallbackDepth {
+		return hrwTopN(key, members, len(members))
+	}
+	return pairFor(key, members, alts)
+}
+
+// AssignmentForKey is the API-facing form of assignmentForKey.
+func (r *Renderer) AssignmentForKey(class, key, ip string, outbounds []subscribe.Outbound) []string {
+	return r.assignmentForKey(class, key, ip, outbounds)
+}
+
+// PairGroupName is the pair-keyed fallback group a class's per-term
+// assignment maps to: groupPrefix + "p-<hash>". "" when the assignment is
+// shorter than the fallback depth (no group is rendered then).
+//
+// Exported alongside PinGroupName so /api/pool/terminals can name a group for
+// any routing unit — including suffix buckets, whose key is not an IP and
+// therefore cannot go through PerTerminalGroupName.
+func PairGroupName(groupPrefix string, assigned []string) string {
+	if s := pairGroupSuffix(assigned); s != "" {
+		return groupPrefix + s
+	}
+	return ""
+}
+
+// DefaultGroupPrefix / PoolGroupPrefix expose the group-name prefixes the
+// renderer uses so the API can build names without duplicating the format.
+func DefaultGroupPrefix() string         { return perTerminalGroupPrefix }
+func PoolGroupPrefix(pool string) string { return poolGroupPrefix(pool) }
+
+// HasTag reports whether tag is rendered as a proxy in outbounds. Used to
+// validate an operator pin before it is persisted: a tag that is not present
+// would make mihomo reject the whole config ("proxy not found").
+func (r *Renderer) HasTag(tag string, outbounds []subscribe.Outbound) bool {
+	if tag == "" {
+		return false
+	}
+	for _, o := range outbounds {
+		if o.Tag() == tag {
+			return true
+		}
+	}
+	return false
 }

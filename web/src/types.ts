@@ -261,6 +261,8 @@ export interface TerminalPoolAssignment {
   primary?: TerminalNode;
   secondary?: TerminalNode;
   active_node?: '' | 'primary' | 'secondary';
+  /** Operator-pinned node for this class, when the pin is currently rendered. */
+  pinned?: string;
   hint?: string;
 }
 
@@ -273,6 +275,8 @@ export interface TerminalAssignment {
   active_node?: '' | 'primary' | 'secondary';
   group_name?: string;
   pool_mode: string;
+  /** Operator-pinned node for the default class, when rendered. */
+  pinned?: string;
   hint?: string;
   pools?: TerminalPoolAssignment[];
 }
@@ -542,4 +546,94 @@ export interface XBorderLogView {
   config: XBorderLogSettings;
   status: XBorderLogStatus;
   data_plane_log_level: string;
+}
+
+/* ── 池节点清单 (GET /api/pools/nodes) ───────────────────────────────────
+ *
+ * 一个节点只按「被哪个分类池认领」归位：pools[] 是 gateway.yaml 配的分类池
+ * （ai-pool 等），other 是没有任何池认领的节点集合，即默认「非 AI」出口的
+ * 来源。VIP 是运营方在 gateway.yaml 里用名单/正则声明的分类，和数据面无关，
+ * 所以同一节点在不同池里的 vip 一定一致。
+ *
+ * membership_published=false 表示评分器尚未发布该池成员 —— 这是「还没算」，
+ * 不是「池是空的」，UI 不能把 member=false 渲染成成员为空。
+ */
+export interface PoolNodeEntry {
+  name: string;
+  subscription: string;
+  type?: string;
+  server?: string;
+  vip: boolean;
+  /** 当前是否在该池的渲染成员里（真正承载该类流量）。 */
+  member: boolean;
+  /** 该类是否能从这个节点取流量（= 钉出口时允许选择它）。 */
+  candidate: boolean;
+  health?: NodeHealth;
+}
+
+export interface PoolClassView {
+  /** 分类池名；other 为空串。 */
+  name: string;
+  node_pattern?: string;
+  size?: number;
+  per_terminal: boolean;
+  membership_published: boolean;
+  member_count: number;
+  vip_count: number;
+  normal_count: number;
+  nodes: PoolNodeEntry[];
+}
+
+export interface PoolsNodesView {
+  generated_at: string;
+  subnet: string;
+  node_count: number;
+  vip: { node_pattern?: string; nodes: string[]; count: number };
+  pools: PoolClassView[];
+  other: PoolClassView;
+}
+
+/* ── 每个 IP 的出口 (GET /api/pool/terminals) ───────────────────────────
+ *
+ * 按渲染器实际匹配的「路由单元」枚举：/24 是一行一个地址；网段大到切
+ * suffix 桶模式时，一行是一个 1024 地址的桶（bucket=true，ip 是桶的后缀
+ * 形式，不是真实地址）。桶行永远不带 pin —— pin 是按地址的 /32 规则。
+ */
+export interface TerminalExit {
+  primary?: string;
+  secondary?: string;
+  group_name?: string;
+  /** 当该类的出口由运营方钉住时等于 primary；用于在列表里标注。 */
+  pinned?: string;
+}
+
+export interface TerminalPoolExit extends TerminalExit {
+  pool: string;
+}
+
+export interface TerminalExitRow {
+  ip: string;
+  match: string;
+  bucket: boolean;
+  default: TerminalExit;
+  pools?: TerminalPoolExit[];
+}
+
+export interface TerminalPin {
+  ip: string;
+  /** "" = 默认（非 AI）类；其他值是 pools[].name。 */
+  class: string;
+  node: string;
+  /** false = 钉的节点当前不在节点列表里（订阅被删/改名），配置仍保留。 */
+  applied: boolean;
+}
+
+export interface TerminalExitsView {
+  subnet: string;
+  bucket_mode: boolean;
+  total: number;
+  /** 已开启 per_terminal 的分类池名，行的 pools[] 与之对应。 */
+  pools: string[];
+  pins: TerminalPin[];
+  terminals: TerminalExitRow[];
 }

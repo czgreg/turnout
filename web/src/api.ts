@@ -31,11 +31,13 @@ import type {
   NotificationEntry,
   NotificationsStatus,
   Pools,
+  PoolsNodesView,
   RefreshInterval,
   RuleSets,
   Status,
   Subscription,
   TerminalAssignment,
+  TerminalExitsView,
   Transitions,
   WatchdogStatus,
   Whitelist,
@@ -291,3 +293,25 @@ export const getNotificationLog = (limit = 50) =>
 export const getXBorderLog = () => request<XBorderLogView>('/api/xborder-log');
 export const putXBorderLog = (patch: Partial<XBorderLogSettings>) =>
   request<XBorderLogView>('/api/xborder-log', { method: 'PUT', ...json(patch) });
+
+/* ── 池节点与每 IP 出口 ─────────────────────────────────────────────────
+ *
+ * getPools 只给配置 + 成员 tag；这两个视图给运营方看的全量清单：
+ *   getPoolNodes      哪些节点存在、属于哪个池、哪些是 VIP
+ *   getPoolTerminals  每个路由单元当前 AI / 非 AI 出口
+ *
+ * putTerminalPin 只钉 primary，secondary 仍走 HRW + 跨订阅，所以钉住一个
+ * 节点不会让终端失去故障切换。空的 node 串表示"清除该类的 pin，回到自动"。
+ * 它会把 terminal_pins 写回 gateway.yaml 并热重载 mihomo（3–5 秒），所以
+ * 调用方要先确认。
+ */
+export const getPoolNodes = () => request<PoolsNodesView>('/api/pools/nodes');
+export const getPoolTerminals = () => request<TerminalExitsView>('/api/pool/terminals');
+export const putTerminalPin = (
+  ip: string,
+  body: { default?: string; pools?: Record<string, string> },
+) =>
+  request<TerminalAssignment>('/api/pool/terminal?ip=' + encodeURIComponent(ip), {
+    method: 'PUT',
+    ...json(body),
+  });
