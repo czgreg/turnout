@@ -12,7 +12,7 @@
   `/var/lib/turnout/api-tls/{key,cert}.pem`，到期前 30 天用**同一把私钥**自动续期，
   本机地址变化时也会重签。`install.sh` / `make redeploy` 不碰这个目录。
 - 明文请求打到 18080：`GET` / `HEAD` 308 跳转到 `https://` 同路径；其他方法返回 400，
-  不跳转 —— 带 token 的明文请求已经泄露了 token，应当轮换。
+  不跳转 —— 带密码或会话 cookie 的明文请求已经泄露了凭据，应当改密码（`make reset-admin`）。
 - `api.tls.enabled: false` 只允许回环监听；`api.tls.cert_file` + `key_file` 可换成运维自备
   证书（只加载，不生成、不续期，到期前 30 天起每天发飞书告警）。
 
@@ -43,50 +43,61 @@ curl -k --pinnedpubkey "sha256//$(scripts/api-pin.sh ops@<host>)" https://<host>
 
 ## 认证
 
-除 `/healthz`、`/ui/`、`GET /api/auth/state`、`POST /api/auth/setup` 外，所有端点需要：
+除 `/healthz`、`/ui/`、`GET /api/auth/state`、`POST /api/auth/login`、`POST /api/auth/logout`
+外，所有端点需要**登录会话**：浏览器带上服务端下发的 HttpOnly cookie（`tgw_session`，12 小时）。
+
+**没有"不鉴权"模式，也没有 bearer token。** 首次部署就有一个内置账号
+`turnout / turnout`，控制台的「账号安全」页可以改用户名和密码。
+
+**凭据存放**：节点本地 `api.credentials_file`（默认 `/var/lib/turnout/credentials.json`，
+0600 root）。文件里只有 `username` / `salt` / `hash` / `iterations` / `algorithm` /
+`updated_at` —— PBKDF2-HMAC-SHA256（120,000 轮）派生，**没有明文密码**。文件损坏时节点
+**拒绝启动**（fail closed），不会悄悄退回默认密码；恢复路径是 `make reset-admin`。
+
+**会话**：登录成功后服务端在内存里记一个 32 字节随机 session id（不是 cookie 里可验证的
+签名），所以进程重启即全部失效，浏览器刷新则不受影响。改密码会清掉所有会话，并给当前
+标签页发一个新会话。
+
+### 修改账号（控制台「账号安全」）
 
 ```
-Authorization: Bearer <token>
+PUT /api/auth/credentials
+{"current_password": "...", "username": "ops", "new_password": "..."}
 ```
 
-**没有"不鉴权"模式。** 节点没有 token 时处于 **setup 状态**：其余 `/api/*` 一律返回
-`401 {"error":"setup_required"}`，直到操作者在控制台完成初始化。
-
-**token 存放**：节点本地 `api.token_file`（默认 `/var/lib/turnout/api-token`，0600 root），
-不写进 `gateway.yaml`（`make redeploy` 会把 yaml 拉到笔记本）。旧节点 yaml 里的
-`api.token` 仍然有效，第一次轮换后被清空。文件优先于 yaml。
-
-**token 格式**：`tgw_` + 32 字节随机数的 base64url（共 47 字符），由浏览器生成，服务端只校验格式。
-
-### 初始化（setup）
-
-1. 节点启动时没有 token → 生成一次性 **setup code**（100 bit，`XXXX-XXXX-XXXX-XXXX-XXXX`），
-   写入 `/var/lib/turnout/api-setup-code`（0600，同时附上证书指纹）；配置了飞书则一并推送。
-   journal 只记文件路径，不记 code。每次重启重新生成，用完即删。
-2. 操作者核对浏览器里的证书指纹（`make tls-info`），在 `/ui/` 的初始化页生成 token、确认已保存、
-   填入 setup code（`make setup-code NODE=...`），点"确认启用"。
-
-只靠点击不行：节点刚部署、还没 token 时，内网里谁先打开页面谁就能抢先设 token。setup code
-证明操作者能登录节点或在运维飞书群里。
+`current_password` 即使是已登录会话也必须提供（改凭据等同于二次认证，错了返回
+`401 invalid_credentials`）。用户名 3–32 位，`[A-Za-z0-9_.-]`；密码至少 8 位。
+成功后落盘新凭据、清空所有会话。
 
 ### 恢复
 
-忘记 token：`make reset-token NODE=...`（节点上执行 `turnout-gateway --reset-api-token` 并重启），
-节点回到 setup 状态。需要 SSH + sudo，这是故意的。
+忘记密码：`make reset-admin NODE=...`（节点上删掉凭据文件并重启），回到
+`turnout / turnout`。需要 SSH + sudo，这是故意的。
 
-### 告警
+### 告警与限速
 
-- 同一来源 10 分钟内鉴权失败 ≥5 次 → 飞书告警一次（不封禁：token 和 setup code 都 ≥100 bit，
-  限速没有意义，告警的价值是发现有人在试）。
-- 初始化完成、轮换 → 飞书通知（含来源 IP）。
+- 同一来源 10 分钟内失败 ≥5 次 → 飞书告警一次；≥8 次 → 该来源登录返回
+  `429 {"error":"too_many_attempts"}` + `Retry-After`，持续 10 分钟。
+- 密码修改 → 飞书通知（含来源 IP）。
 
-### 脚本怎么拿 token
+### 脚本怎么登录
 
-| 调用方 | 来源 |
+| 调用方 | 做法 |
 |---|---|
-| 节点上的 healthwatch | 每次采样重读 `api.token_file`，轮换后无需重启 |
-| 节点上的 `observe.sh` / `verify-bypass.sh` / `pool-monitor.py` | 以 root 运行，读 token 文件 |
-| 笔记本 `make status` 等、`deploy.sh` | 经 ssh + sudo 读节点 token 文件；`export TURNOUT_TOKEN` 可覆盖（旧 yaml token 节点需要） |
+| 节点上的 healthwatch | `--api-user/--api-password`（默认 turnout/turnout），cookie jar 保存会话，401 时自动重登 |
+| 节点上的 `observe.sh` / `verify-bypass.sh` / `pool-monitor.py` | 用 `TURNOUT_USER` / `TURNOUT_PASSWORD` 登录一次，会话保持到本次运行结束 |
+| 笔记本 `make status` 等、`deploy.sh` | `scripts/api-login.sh` 登录并把 cookie 写进 `.turnout/<host>.cookies`；凭据同样来自 `TURNOUT_USER` / `TURNOUT_PASSWORD` |
+
+**改了控制台密码，上面这些全部要同步改**，否则脚本会在下一次调用时拿到 401。
+
+下文 `curl` 示例里的 `-b cookiejar` 就是先登录一次得到的会话：
+
+```bash
+curl -s -c cookiejar -H 'Content-Type: application/json' \
+  -d '{"username":"turnout","password":"turnout"}' \
+  https://<node-ip>:18080/api/auth/login --cacert /var/lib/turnout/api-tls/cert.pem
+curl -s -b cookiejar https://<node-ip>:18080/api/status --cacert /var/lib/turnout/api-tls/cert.pem
+```
 
 ---
 
@@ -96,10 +107,12 @@ Authorization: Bearer <token>
 |---|---|---|---|
 | GET | `/healthz` | 可达性探测 | 无 |
 | GET | `/ui/` | Web 控制台（静态页面） | 无 |
-| GET | `/api/auth/state` | `setup` / `active`（不含任何秘密） | 无 |
-| POST | `/api/auth/setup` | 初始化：`{"token","setup_code"}`，仅 setup 状态 | setup code |
-| POST | `/api/auth/rotate` | 轮换：`{"token"}`，旧 token 立即失效 | ✓ |
-| GET | `/api/auth/check` | 登录探测，204 | ✓ |
+| GET | `/api/auth/state` | `{"state":"active","auth_mode":"password"}`（不含任何秘密） | 无 |
+| POST | `/api/auth/login` | 登录：`{"username","password"}` → 会话 cookie | 无 |
+| POST | `/api/auth/logout` | 退出登录，清会话与 cookie，204 | 无 |
+| GET | `/api/auth/check` | 会话探测，204 | ✓ |
+| GET | `/api/auth/me` | `{"username","default_credentials"}` | ✓ |
+| PUT | `/api/auth/credentials` | 修改用户名/密码（要当前密码），清空所有会话 | ✓ |
 | GET | `/api/status` | 节点总体状态 + 容量 | ✓ |
 | GET | `/api/nodes` | 全量节点列表 | ✓ |
 | GET | `/api/nodes/health` | NodeScorer 评分 + probe + passive stats | ✓ |
@@ -107,6 +120,8 @@ Authorization: Bearer <token>
 | POST | `/api/proxies/select` | 手动切换 selector 成员 | ✓ |
 | GET | `/api/pools` | 分类池只读配置（gateway.yaml `pools:`） | ✓ |
 | GET | `/api/pools/nodes` | 池节点清单：AI / 非 AI 池下的节点，标注 VIP / 普通 / 候选 | ✓ |
+| GET | `/api/pools/vip` | VIP 分类规则（`vip:`）+ 当前匹配到的节点 | ✓ |
+| PUT | `/api/pools/vip` | 整体替换 VIP 规则；`dry_run=true` 只预览不落盘 | ✓ |
 | GET | `/api/subscriptions` | 订阅列表 | ✓ |
 | POST | `/api/subscriptions` | 新增订阅 | ✓ |
 | PUT | `/api/subscriptions/{name}` | 修改订阅 | ✓ |
@@ -170,10 +185,9 @@ Authorization: Bearer <token>
 并在有规则集尚未下载时提示保存会先拉取（最坏 60 秒）。
 
 **不鉴权，但只返回静态文件**（html / css / js）——页面本身不含节点数据或
-凭据，所有真实数据由浏览器带 `Authorization: Bearer` 去请下面的 `/api/*`。
-浏览器导航无法携带自定义请求头，给 HTML 本身鉴权只会把 token 逃到 query
-或 cookie（即日志与浏览历史），所以这里不包 `s.auth`。可达范围仍由
-`api.listen` 与节点 nft 规则控制（被引流终端网段固定拒绕）。
+凭据，所有真实数据由浏览器带会话 cookie 去请下面的 `/api/*`；未登录时页面
+只显示登录卡片。可达范围仍由 `api.listen` 与节点 nft 规则控制（被引流终端
+网段固定拒绕）。
 
 前端对接注意：
 - `GET /api/subscriptions` 的 `url` 是脱敏值，**不能**回填给 `PUT`（会把
@@ -522,7 +536,6 @@ curl -s --cacert $C https://127.0.0.1:18080/api/whitelist \
   "ingress_iface": "ens18",
   "ingress_ip": "10.1.3.15",
   "api_listen": "0.0.0.0:18080",
-  "api_token_set": false,
   "api_tls": {
     "auto_managed": true,
     "not_after": "2027-12-01T10:00:00Z",
@@ -530,9 +543,6 @@ curl -s --cacert $C https://127.0.0.1:18080/api/whitelist \
   }
 }
 ```
-
-`api_token_set` 只给布尔值，**不回显 token**：控制台需要知道控制面是否无鉴权，
-但不需要拿到密钥。
 
 `api_tls` 在 `api.tls.enabled: false` 时省略。**不含证书指纹**：指纹必须与带外渠道
 （`make tls-info`、飞书）核对，经被核对的连接本身送来的值证明不了什么。
@@ -843,7 +853,7 @@ pattern 见 `active_proxy.pool_filter`）。
 按 terminal IP 查询当前出口节点分配 + 各节点的健康数据。第三方对接、用户故障排查的主要入口。
 
 ```bash
-curl -H "Authorization: Bearer ..." \
+curl -b cookiejar \
   "https://<node-ip>:18080/api/pool/terminal?ip=10.1.2.42"
 ```
 
@@ -940,7 +950,7 @@ curl -H "Authorization: Bearer ..." \
 流量，以及哪些是 VIP。NodeScorer 的健康数据内嵌在每项里。
 
 ```bash
-curl -H "Authorization: Bearer ..." "https://<node-ip>:18080/api/pools/nodes"
+curl -b cookiejar "https://<node-ip>:18080/api/pools/nodes"
 ```
 
 ```json
@@ -992,13 +1002,54 @@ curl -H "Authorization: Bearer ..." "https://<node-ip>:18080/api/pools/nodes"
 
 ---
 
+## GET / PUT /api/pools/vip
+
+VIP 是运营方对节点的**分类标注**，只为控制台区分「VIP / 普通」：数据面不读它，
+没有规则或分组依赖它，因此 PUT 之后不会重渲染、不会重载 mihomo。
+
+两个选择器是「或」的关系：tag 在 `nodes` 名单里，或匹配 `node_pattern` 正则，即为 VIP。
+正则匹配的对象是**渲染后的 tag**（`<订阅名>/<节点名>`）。
+
+```bash
+curl -b cookiejar "https://<node-ip>:18080/api/pools/vip"
+curl -X PUT -b cookiejar -H "Content-Type: application/json" \
+  -d '{"node_pattern":"美国_(BGP|IEPL)","nodes":["hutao/香港_独享"]}' \
+  "https://<node-ip>:18080/api/pools/vip"
+```
+
+```json
+{
+  "node_pattern": "美国_(BGP|IEPL)",
+  "nodes": ["hutao/香港_独享"],
+  "matched": ["hutao/美国_BGP_A", "hutao/香港_独享"],
+  "unmatched": []
+}
+```
+
+| 字段 | 类型 | 说明 |
+|---|---|---|
+| `node_pattern` | string | Go RE2 正则；空串 = 不按正则匹配。RE2 无 lookaround，用 `|` 代替 |
+| `nodes` | string[] | 精确 tag 名单，用于正则不适用的场景（两家机场同名节点） |
+| `matched` | string[] | 只读。当前已加载节点里命中该规则的 tag |
+| `unmatched` | string[] | 只读。`nodes` 里当前没有任何已加载节点匹配的项 —— 通常是过期 tag |
+| `dry_run` | bool | 仅 PUT 请求体。`true` = 只校验并回显，不写 `gateway.yaml` |
+
+语义与错误：
+
+- PUT 是**整体替换**（不是合并）：请求体里没有再列的名单项会被删除，`{}` 即清空规则。
+- 入参会被规范化：`node_pattern` 去首尾空白，`nodes` 去空白、去重、丢弃空项。
+- `400`：JSON 非法、正则无法编译、`nodes` 不是数组。
+- 语法错误的正则**必须在保存前拒绝**：`config.Load` 会把它当作启动错误，
+  写进 `gateway.yaml` 等于让下次重启失败。
+- `unmatched` 不是错误，只是一个提示；节点晚些时候重新加载进来就会自动变成命中。
+
 ## GET /api/pool/terminals
 
 按**路由单元**枚举每个 IP 的出口：默认（非 AI）类 + 每个 `per_terminal: true` 的分类池。
 `GET /api/pool/terminal?ip=X` 回答「这个人在哪」，这个端点回答「谁在这个刚死的节点上」。
 
 ```bash
-curl -H "Authorization: Bearer ..." "https://<node-ip>:18080/api/pool/terminals"
+curl -b cookiejar "https://<node-ip>:18080/api/pool/terminals"
 ```
 
 ```json
@@ -1046,7 +1097,7 @@ curl -H "Authorization: Bearer ..." "https://<node-ip>:18080/api/pool/terminals"
 mihomo。只钉 primary：secondary 仍按 HRW + 跨订阅选出，节点故障时自动切换。
 
 ```bash
-curl -X PUT -H "Authorization: Bearer ..." -H 'Content-Type: application/json' \
+curl -X PUT -b cookiejar -H 'Content-Type: application/json' \
   -d '{"default":"hutao/香港_BGP_A","pools":{"ai-pool":"hutao/美国_BGP_E"}}' \
   "https://<node-ip>:18080/api/pool/terminal?ip=10.1.2.42"
 ```
@@ -1096,7 +1147,7 @@ terminal_pins:
 返回池组成变更审计日志（K-gating 自动 swap、emergency evict/promote、operator rollback）+ 当前因 rollback 被隔离的节点列表。
 
 ```bash
-curl -H "Authorization: Bearer ..." \
+curl -b cookiejar \
   "https://turnout-89:18080/api/pool/transitions?limit=20"
 ```
 
@@ -1146,7 +1197,7 @@ curl -H "Authorization: Bearer ..." \
 回滚最近 N 次池变更，并把"刚被加入"的节点放进 rollback 隔离区。下一次 K-gating round 不会重新选中这些节点（直到隔离期满）——给操作员留排查 + 改 yaml + 决定是否延长隔离的时间窗口。
 
 ```bash
-curl -X POST -H "Authorization: Bearer ..." -H "Content-Type: application/json" \
+curl -X POST -b cookiejar -H "Content-Type: application/json" \
   -d '{"steps": 1, "quarantine_seconds": 3600}' \
   https://turnout-89:18080/api/pool/rollback
 ```
@@ -1212,7 +1263,7 @@ curl -X POST -H "Authorization: Bearer ..." -H "Content-Type: application/json" 
 设置/更新 Lark webhook 配置。`webhook_url` 写入 `gateway.yaml` 的 `notifications.lark.webhook_url`；`secret` 写入独立文件（默认 `/var/lib/turnout/lark-secret`，0600 权限），yaml 不存 secret。
 
 ```bash
-curl -X POST -H "Authorization: Bearer ..." -H "Content-Type: application/json" \
+curl -X POST -b cookiejar -H "Content-Type: application/json" \
   -d '{
     "webhook_url": "https://open.feishu.cn/open-apis/bot/v2/hook/xxx",
     "secret": "your-signing-secret",
@@ -1245,7 +1296,7 @@ curl -X POST -H "Authorization: Bearer ..." -H "Content-Type: application/json" 
 移除 Lark webhook 配置。secret 文件删除，yaml 中 `webhook_url` 清空。事件继续写到本地 JSONL 日志，**不再外发**——`notifications.enabled` 状态保持原样。
 
 ```bash
-curl -X DELETE -H "Authorization: Bearer ..." \
+curl -X DELETE -b cookiejar \
   https://turnout-89:18080/api/notifications/lark
 ```
 
@@ -1258,7 +1309,7 @@ curl -X DELETE -H "Authorization: Bearer ..." \
 同步发一条测试消息。绕过 dedup / rate-limit / aggregation——一定尝试发送，便于操作员验证 webhook + secret 配置正确性。
 
 ```bash
-curl -X POST -H "Authorization: Bearer ..." \
+curl -X POST -b cookiejar \
   https://turnout-89:18080/api/notifications/test
 ```
 
@@ -1281,7 +1332,7 @@ curl -X POST -H "Authorization: Bearer ..." \
 返回本地 JSONL 日志最近 N 条记录。即使 webhook 挂掉、Lark 不可达，记录也在；ops 通过这个端点可以重建"系统过去发生了什么"。
 
 ```bash
-curl -H "Authorization: Bearer ..." \
+curl -b cookiejar \
   "https://turnout-89:18080/api/notifications/recent?limit=20"
 ```
 
@@ -1328,8 +1379,8 @@ curl -H "Authorization: Bearer ..." \
 | 状态 | 含义 |
 |---|---|
 | 400 | 请求体非法 / 字段格式错 / tag 不在 catalog |
-| 401 | `unauthorized`：token 缺失或不匹配；`setup_required`：节点未初始化；`invalid_setup_code` |
-| 409 | `already_initialized`：重复初始化 |
+| 401 | `unauthorized`：没有会话或会话已过期；`invalid_credentials`：用户名/密码不对或当前密码不对 |
+| 429 | `too_many_attempts`：同一来源 10 分钟内失败 ≥8 次（带 `Retry-After`） |
 | 404 | 资源不存在 |
 | 409 | 资源冲突（订阅名重复） |
 | 500 | 持久化 / 渲染 / reload 失败 |
@@ -1383,7 +1434,18 @@ curl -s $BASE/api/whitelist \
 
 ## 接入变更日志（前端 / 控制平台）
 
-### 2026-12-08（池节点清单 + 每 IP 出口查看与钉住）— 当前版本
+### 2026-12-08（VIP 分类可读可改）
+
+**新增（非 breaking）**：
+
+- `GET /api/pools/vip`：返回 `node_pattern` / `nodes`，以及 `matched`（当前命中的
+  已加载节点）与 `unmatched`（名单里但当前没有节点的项，通常改名后残留）。
+- `PUT /api/pools/vip`：整体替换 `gateway.yaml` 的 `vip:`。`dry_run=true` 只回显
+  匹配结果、不写盘 —— 正则匹配必须在服务端算，Go RE2 与浏览器 `RegExp` 并不等价。
+- VIP 只是分类标注：数据面不读它，**写入后不会重渲染或重载 mihomo**，也不影响任何
+  终端出口。
+
+### 2026-12-08（池节点清单 + 每 IP 出口查看与钉住）
 
 面向外部对接平台的逐条变更说明（字段表、示例、错误码、兼容与回滚）见
 [integration-2026-12-08.md](integration-2026-12-08.md)。

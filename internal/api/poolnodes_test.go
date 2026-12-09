@@ -266,6 +266,37 @@ func TestHandlePoolTerminals(t *testing.T) {
 	}
 }
 
+// A subnet too large for per-host rules renders suffix buckets. The list must
+// say so — a bucket "ip" is a suffix, not an address, and pinning it must not
+// be offered.
+func TestHandlePoolTerminals_BucketMode(t *testing.T) {
+	s, _, _ := poolTestServer(t)
+	s.deps.Cfg.Node.ClientSubnet = "192.168.0.0/16"
+
+	rec := httptest.NewRecorder()
+	s.handlePoolTerminals(rec, httptest.NewRequest(http.MethodGet, "/api/pool/terminals", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, body = %s", rec.Code, rec.Body.String())
+	}
+	var got terminalsView
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if !got.BucketMode {
+		t.Fatal("bucket_mode = false, want true for a /16")
+	}
+	if got.Total != 1024 || len(got.Terminals) != 1024 {
+		t.Errorf("total/rows = %d/%d, want 1024 buckets", got.Total, len(got.Terminals))
+	}
+	row := got.Terminals[0]
+	if !row.Bucket || row.Match != "0.0.0.0/10" || row.IP != "0.0.0.0" {
+		t.Errorf("first row = %+v, want a suffix bucket 0.0.0.0/10", row)
+	}
+	if row.Default.Primary == "" {
+		t.Error("bucket row has no default egress")
+	}
+}
+
 // A pin whose node is no longer loaded stays in the pins list, marked
 // unapplied — the operator needs to see it to fix it, and the renderer will
 // not emit it.

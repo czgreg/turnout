@@ -9,9 +9,17 @@
 | 生效版本 | 控制面提交 `522d191` 及之后（`GET /api/proxies/active` 的 `turnout.gateway_version` 可核对） |
 | 兼容性 | 全部为新增，非 breaking；已有字段语义不变 |
 | 影响面 | 只读接口新增两个；一个新写接口；`GET /api/pool/terminal` 只增加字段 |
-| 鉴权 | 与现有 `/api/*` 一致：`Authorization: Bearer <token>` |
+| 鉴权 | 与现有 `/api/*` 一致：控制台账号登录后的会话 cookie（未登录 401） |
 
 ---
+
+示例里的 `-b cookiejar` 是先登录得到的会话 cookie：
+
+```bash
+curl -s -c cookiejar -H 'Content-Type: application/json' \
+  -d '{"username":"turnout","password":"turnout"}' \
+  https://<node-ip>:18080/api/auth/login --cacert /var/lib/turnout/api-tls/cert.pem
+```
 
 ## 一、变更清单
 
@@ -22,6 +30,8 @@
 | 2026-12-08 | 新增 | `PUT /api/pool/terminal?ip=X` | 钉住某 IP 各类的 primary 出口（写 `gateway.yaml` + 热重载） |
 | 2026-12-08 | 修改 | `GET /api/pool/terminal?ip=X` | 顶层与 `pools[]` 各增加 `pinned` 字段（新增字段，旧字段不动） |
 | 2026-12-08 | 修改 | `gateway.yaml` | 新增 `vip:` 与 `terminal_pins:` 两段（可选，缺省不影响运行） |
+| 2026-12-08 | 新增 | `GET /api/pools/vip` | 读 VIP 分类规则 + 当前命中的节点 |
+| 2026-12-08 | 新增 | `PUT /api/pools/vip` | 整体替换 VIP 规则；`dry_run` 只预览不落盘 |
 | 2026-12-08 | 新增 | 控制台 | 「池节点」「每 IP 出口」两个页面（仅 UI，不影响接口） |
 
 **老节点的兼容**：未升级的节点对三个新接口返回 `404`。对接方应先看
@@ -35,7 +45,7 @@
 回答「这个节点上有哪些出口节点、分别属于 AI 池还是非 AI 池、哪些是 VIP」。
 
 ```bash
-curl -H "Authorization: Bearer $TOKEN" \
+curl -b cookiejar \
   "https://<node-ip>:18080/api/pools/nodes"
 ```
 
@@ -112,7 +122,7 @@ curl -H "Authorization: Bearer $TOKEN" \
 
 | 状态 | 含义 |
 |---|---|
-| 401 | token 缺失或错误 |
+| 401 | 没有有效会话（未登录 / 会话过期） |
 | 404 | 节点未升级到支持本接口的版本 |
 
 ---
@@ -125,7 +135,7 @@ curl -H "Authorization: Bearer $TOKEN" \
 > 这个接口回答「哪些 IP 在这个刚出问题的节点上」。前者单点查询，后者全量枚举。
 
 ```bash
-curl -H "Authorization: Bearer $TOKEN" \
+curl -b cookiejar \
   "https://<node-ip>:18080/api/pool/terminals"
 ```
 
@@ -196,7 +206,7 @@ curl -H "Authorization: Bearer $TOKEN" \
 
 | 状态 | 含义 |
 |---|---|
-| 401 | token 缺失或错误 |
+| 401 | 没有有效会话（未登录 / 会话过期） |
 | 404 | 节点未升级 |
 
 ---
@@ -208,7 +218,7 @@ curl -H "Authorization: Bearer $TOKEN" \
 （3–5 秒）。
 
 ```bash
-curl -X PUT -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+curl -X PUT -b cookiejar -H 'Content-Type: application/json' \
   -d '{"default":"hutao/香港_BGP_A","pools":{"ai-pool":"hutao/美国_BGP_E"}}' \
   "https://<node-ip>:18080/api/pool/terminal?ip=10.1.2.42"
 ```
@@ -260,7 +270,46 @@ curl -X PUT -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json
 
 ---
 
-## 五、修改：`GET /api/pool/terminal?ip=X`
+## 五、新增：`GET / PUT /api/pools/vip`
+
+VIP 是**纯分类标注**：网关据此在控制台和 `GET /api/pools/nodes` 里区分「VIP / 普通」，
+数据面不读它。因此 `PUT` 之后**不会重渲染、不会重载 mihomo**，不会引起任何流量切换。
+
+```bash
+curl -b cookiejar "https://<node-ip>:18080/api/pools/vip"
+curl -X PUT -b cookiejar -H "Content-Type: application/json" \
+  -d '{"node_pattern":"美国_(BGP|IEPL)","nodes":["hutao/香港_独享"]}' \
+  "https://<node-ip>:18080/api/pools/vip"
+```
+
+```json
+{
+  "node_pattern": "美国_(BGP|IEPL)",
+  "nodes": ["hutao/香港_独享"],
+  "matched": ["hutao/美国_BGP_A", "hutao/香港_独享"],
+  "unmatched": []
+}
+```
+
+| 字段 | 说明 |
+|---|---|
+| `node_pattern` | Go RE2 正则，匹配 `<订阅名>/<节点名>`；不支持 lookaround，用 `|` 代替 |
+| `nodes` | 精确 tag 名单，与正则取并集 |
+| `matched` | 只读。当前命中的已加载节点 |
+| `unmatched` | 只读。名单里当前没有任何节点匹配的项（改名后残留），不是错误 |
+| `dry_run` | 仅 PUT 请求体；`true` = 校验并回显，不写 `gateway.yaml` |
+
+- PUT 是**整体替换**：未再列出的名单项会被删除；`{}` 即清空规则。
+- 入参规范化：去首尾空白、去重、丢弃空项。
+- `400`：JSON 非法 / 正则无法编译 / `nodes` 不是数组。非法正则必须在保存前拒绝，
+  否则 `gateway.yaml` 会成为下次启动的加载错误。
+
+> 预览建议走 `dry_run` 而不是在客户端用 JS `RegExp` 算：RE2 与 JS 正则对
+> lookaround、字符类里 `\d` 等写法的处理并不一致。
+
+---
+
+## 六、修改：`GET /api/pool/terminal?ip=X`
 
 只**新增字段**，不改变任何已有字段的含义。
 
@@ -273,7 +322,7 @@ curl -X PUT -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json
 
 ---
 
-## 六、配置变更：`gateway.yaml`
+## 七、配置变更：`gateway.yaml`
 
 两段都是可选的，缺省时行为与升级前完全一致。
 
@@ -298,13 +347,13 @@ terminal_pins:
 
 ---
 
-## 七、对接建议清单
+## 八、对接建议清单
 
 1. **升级探测**：先看 `GET /api/proxies/active` 的 `turnout.gateway_version`，或把
    新接口的 `404` 当作「不支持」。
-2. **权限**：三个接口都要 Bearer token，节点上只有一个 token、没有角色划分——
-   能读就能写。因此**不要把对接平台的 token 暴露给只读看板或前端**；需要只读
-   接入时，由对接平台自己代理请求并只放行两个 `GET`。
+2. **权限**：三个接口都要登录会话，节点上只有一个控制台账号、没有角色划分——
+   能读就能写。因此**不要把控制台密码暴露给只读看板或前端**；需要只读
+   接入时，由对接平台自己登录并代理请求，只放行两个 `GET`。
 3. **轮询节奏**：`/api/pools/nodes` 与 `/api/pool/terminals` 都是实时计算，桶模式
    下行数多，建议 ≥ 30s 一次；`GET /api/pool/terminal?ip=` 单点查询可更高频。
 4. **写操作要确认**：`PUT` 会在 3–5 秒内重载 mihomo，期间新建连接可能短暂中断。
@@ -316,7 +365,7 @@ terminal_pins:
 
 ---
 
-## 八、回滚
+## 九、回滚
 
 - **接口层**：回退控制面到 `522d191` 之前的版本即可；三个新接口消失，`GET
   /api/pool/terminal` 的 `pinned` 字段消失（旧解析代码本就忽略未知字段）。

@@ -32,7 +32,7 @@ import type {
 } from '../src/types';
 
 const PROBES = ['openai-api', 'anthropic-api', 'accounts.google.com', 'github'];
-const SUBNET = '10.1.3.0/24';
+const SUBNET = '192.168.0.0/16';
 
 const iso = (msAgo: number) => new Date(Date.now() - msAgo).toISOString();
 const MIN = 60_000;
@@ -343,7 +343,7 @@ export function transitions() {
 
 // Deterministic stand-in for HRW: same IP → same pair, like the real renderer.
 export function terminal(ip: string): TerminalAssignment {
-  const inSubnet = ip.startsWith('10.1.3.');
+  const inSubnet = ip.startsWith('192.168.');
   if (!inSubnet) {
     return {
       ip,
@@ -473,8 +473,6 @@ export function network(): NodeNetwork {
     ingress_iface: 'ens18',
     ingress_ip: '10.1.3.15',
     api_listen: '0.0.0.0:18080',
-    api_token_set: true,
-    api_token_source: 'file',
     api_tls: {
       auto_managed: true,
       not_after: '2027-12-01T10:00:00Z',
@@ -586,7 +584,19 @@ export function xborderLog(): XBorderLogView {
  * 节点名里的 IEPL/专线 示范「运营方声明」，不代表真实分类。
  */
 const US_RE = /美国|🇺🇸|\bUS/;
-const isVipName = (name: string) => /IEPL|专线/.test(name);
+
+// VIP 规则在 mock 里是可改的（PUT /api/pools/vip 会写这里），这样「编辑 →
+// 预览 → 保存」的整条路径都能在浏览器里走通。
+let vipRule = { node_pattern: 'IEPL|专线', nodes: [] as string[] };
+const isVipName = (name: string) => {
+  if (vipRule.nodes.includes(name)) return true;
+  if (!vipRule.node_pattern) return false;
+  try {
+    return new RegExp(vipRule.node_pattern).test(name);
+  } catch {
+    return false;
+  }
+};
 
 export function poolNodes(): PoolsNodesView {
   const all = nodes();
@@ -644,7 +654,7 @@ export function poolNodes(): PoolsNodesView {
     generated_at: iso(0),
     subnet: SUBNET,
     node_count: all.length,
-    vip: { node_pattern: 'IEPL|专线', nodes: ['northwind/US-LAX-BGP-A'], count: vipCount },
+    vip: { node_pattern: vipRule.node_pattern, nodes: [...vipRule.nodes], count: vipCount },
     pools: [pool],
     other,
   };
@@ -672,42 +682,87 @@ export function applyMockPins(t: TerminalAssignment, pin?: MockPin): TerminalAss
   return out;
 }
 
-/** 254 行 /24，与真实 handler 的 host 模式一致。 */
+/**
+ * /16 的 suffix 桶模式，与真实 handler 一致：1024 行，每行是低 10 位相同的
+ * 1024 个地址。ip 列显示的是桶的后缀形式（0.0.x.y），不是真实地址 ——
+ * 生产网段就是 192.168.0.0/16，mock 跟它一致才能在浏览器里看到真实形态。
+ */
 export function poolTerminals(pins: Record<string, MockPin> = {}): TerminalExitsView {
   const rows: TerminalExitRow[] = [];
-  const pinRows: TerminalPin[] = [];
-  for (let i = 1; i <= 254; i++) {
-    const ip = '10.1.3.' + i;
-    const t = applyMockPins(terminal(ip), pins[ip]);
-    if (t.pinned) pinRows.push({ ip, class: '', node: t.pinned, applied: true });
-    (t.pools || []).forEach((p) => {
-      if (p.pinned) pinRows.push({ ip, class: p.pool, node: p.pinned, applied: true });
-    });
+  for (let i = 0; i < 1024; i++) {
+    const octet3 = i >> 8;
+    const octet4 = i & 255;
+    // 用桶里的一个真实地址去算出口，保证同一个桶每次渲染结果一致。
+    const t = applyMockPins(terminal(`192.168.${octet3}.${octet4}`));
+    const ip = `0.0.${octet3}.${octet4}`;
     rows.push({
       ip,
-      match: ip + '/32',
-      bucket: false,
+      match: ip + '/10',
+      bucket: true,
       default: {
         primary: t.primary?.name,
         secondary: t.secondary?.name,
         group_name: t.group_name,
-        pinned: t.pinned,
       },
       pools: (t.pools || []).map((p) => ({
         pool: p.pool,
         primary: p.primary?.name,
         secondary: p.secondary?.name,
         group_name: p.group_name,
-        pinned: p.pinned,
       })),
     });
   }
+
+  // pin 是按地址的 /32 规则，落在某个桶里；桶行不显示它，但列表必须列出来，
+  // 否则运营方钉过之后在页面上找不到自己那条。
+  const pinRows: TerminalPin[] = [];
+  Object.entries(pins).forEach(([ip, p]) => {
+    if (p.default) pinRows.push({ ip, class: '', node: p.default, applied: true });
+    Object.entries(p.pools || {}).forEach(([cls, node]) => {
+      if (node) pinRows.push({ ip, class: cls, node, applied: true });
+    });
+  });
+
   return {
     subnet: SUBNET,
-    bucket_mode: false,
+    bucket_mode: true,
     total: rows.length,
     pools: ['ai-pool'],
     pins: pinRows,
     terminals: rows,
   };
+}
+
+/**
+ * GET / PUT /api/pools/vip 的 mock 视图。dry_run 只回显、不改 vipRule ——
+ * 预览不落盘这一点必须和真实 handler 一致，否则前端的「未保存」提示会骗人。
+ *
+ * 正则语义按 JS RegExp 近似（真实节点用 Go RE2）；mock 只用于看界面。
+ */
+export function poolVIP(dryRun = false, next?: { node_pattern?: string; nodes?: string[] }): {
+  node_pattern: string;
+  nodes: string[];
+  matched: string[];
+  unmatched: string[];
+} {
+  const rule = next || vipRule;
+  const pattern = (rule.node_pattern || '').trim();
+  const nodes = Array.from(new Set((rule.nodes || []).map((n) => n.trim()).filter(Boolean)));
+  if (next && !dryRun) vipRule = { node_pattern: pattern, nodes };
+
+  let re: RegExp | null = null;
+  try {
+    re = pattern ? new RegExp(pattern) : null;
+  } catch {
+    re = null;
+  }
+  const tags = nodes_().map((n) => n);
+  const matched = tags.filter((t) => nodes.includes(t) || (re ? re.test(t) : false));
+  const unmatched = nodes.filter((t) => !tags.includes(t));
+  return { node_pattern: pattern, nodes, matched, unmatched };
+}
+
+/** 所有已加载节点 tag（供 unmatched 判断）。 */
+function nodes_(): string[] {
+  return nodes().map((n) => n.name);
 }

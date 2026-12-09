@@ -52,11 +52,25 @@ function handler(): Connect.NextHandleFunction {
   // Mock sink: any address with port 514 "connects"; others fail, so both
   // status cards can be seen.
   let xbSince = '';
-  // Auth mirrors internal/api/auth.go: the mock node starts in SETUP state
-  // so the initialisation page can be exercised; its setup code is fixed.
-  let token = '';
-  const setupCode = 'MOCKMOCKMOCKMOCKMOCK';
-  const tokenRe = /^tgw_[A-Za-z0-9_-]{43}$/;
+  // Auth mirrors internal/api/auth.go: one username/password account whose
+  // record lives in memory, a session cookie, and the same 401/429 shapes.
+  // Two accounts so the "still the default password" warning can be seen:
+  // reload the mock to get turnout/turnout back after changing it.
+  let user = 'turnout';
+  let pass = 'turnout';
+  const sessions = new Set<string>();
+  const cookieName = 'tgw_session';
+  const isDefault = () => user === 'turnout' && pass === 'turnout';
+  const failures = new Map<string, { count: number; since: number }>();
+
+  const cookieOf = (r: IncomingMessage): string => {
+    const raw = String(r.headers.cookie || '');
+    for (const part of raw.split(';')) {
+      const [k, v] = part.trim().split('=');
+      if (k === cookieName) return decodeURIComponent(v || '');
+    }
+    return '';
+  };
 
   return async (req, res, next) => {
     const url = new URL(req.url || '/', 'http://mock');
@@ -66,39 +80,95 @@ function handler(): Connect.NextHandleFunction {
 
     if (path === '/healthz') return send(res, 200, data.healthz());
 
-    if (path === '/api/auth/state') {
-      return send(res, 200, token
-        ? { state: 'active', token_source: 'file' }
-        : { state: 'setup', setup_code_hint: '(mock) — 输入 MOCK-MOCK-MOCK-MOCK-MOCK', lark_delivered: true });
-    }
-    if (path === '/api/auth/setup' && method === 'POST') {
-      if (token) return send(res, 409, { error: 'already_initialized' });
+    if (path === '/api/auth/state') return send(res, 200, { state: 'active', auth_mode: 'password' });
+
+    if (path === '/api/auth/login' && method === 'POST') {
       const b = await readBody(req);
-      const code = String(b.setup_code || '').toUpperCase().replace(/[-\s]/g, '');
-      if (code !== setupCode) return send(res, 401, { error: 'invalid_setup_code' });
-      if (!tokenRe.test(String(b.token || ''))) return send(res, 400, { error: 'invalid_token_format' });
-      token = b.token;
+      const ip = req.socket.remoteAddress || 'mock';
+      const f = failures.get(ip);
+      const now = Date.now();
+      if (f && now - f.since < 10 * 60_000 && f.count >= 8) {
+        res.setHeader('Retry-After', '600');
+        return send(res, 429, { error: 'too_many_attempts' });
+      }
+      if (String(b.username || '') !== user || String(b.password || '') !== pass) {
+        const cur = f && now - f.since < 10 * 60_000 ? f : { count: 0, since: now };
+        cur.count++;
+        failures.set(ip, cur);
+        return send(res, 401, { error: 'invalid_credentials' });
+      }
+      failures.delete(ip);
+      const id = 'mock-' + Math.random().toString(36).slice(2) + Math.random().toString(36).slice(2);
+      sessions.add(id);
+      res.setHeader('Set-Cookie', `${cookieName}=${id}; Path=/; HttpOnly; SameSite=Strict`);
+      return send(res, 200, { username: user, default_credentials: isDefault() });
+    }
+
+    if (path === '/api/auth/logout' && method === 'POST') {
+      sessions.delete(cookieOf(req));
+      res.setHeader('Set-Cookie', `${cookieName}=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0`);
       return send(res, 204);
     }
+
     // Every other /api/* is guarded, like the real server.
-    if (!token) return send(res, 401, { error: 'setup_required' });
-    if (req.headers.authorization !== 'Bearer ' + token) return send(res, 401, { error: 'unauthorized' });
+    if (!sessions.has(cookieOf(req))) return send(res, 401, { error: 'unauthorized' });
 
     if (path === '/api/auth/check') return send(res, 204);
-    if (path === '/api/auth/rotate' && method === 'POST') {
+    if (path === '/api/auth/me') return send(res, 200, { username: user, default_credentials: isDefault() });
+    if (path === '/api/auth/credentials' && method === 'PUT') {
       const b = await readBody(req);
-      if (!tokenRe.test(String(b.token || ''))) return send(res, 400, { error: 'invalid_token_format' });
-      if (b.token === token) return send(res, 400, { error: 'token_unchanged' });
-      token = b.token;
-      return send(res, 204);
+      if (String(b.current_password || '') !== pass) return send(res, 401, { error: 'invalid_credentials' });
+      const nextUser = String(b.username || '').trim();
+      const nextPass = String(b.new_password || '');
+      if (!/^[A-Za-z0-9_.-]{3,32}$/.test(nextUser)) return send(res, 400, { error: 'username: 3–32 位，仅字母数字和 _ . -' });
+      if (nextPass.length < 8) return send(res, 400, { error: 'password: 至少 8 位' });
+      user = nextUser;
+      pass = nextPass;
+      sessions.clear();
+      const id = 'mock-' + Math.random().toString(36).slice(2) + Math.random().toString(36).slice(2);
+      sessions.add(id);
+      res.setHeader('Set-Cookie', `${cookieName}=${id}; Path=/; HttpOnly; SameSite=Strict`);
+      return send(res, 200, { username: user, default_credentials: isDefault() });
     }
     if (path === '/api/status') return send(res, 200, data.status(subs));
     if (path === '/api/proxies/active') return send(res, 200, data.active(subs));
     if (path === '/api/pools') return send(res, 200, data.pools());
     if (path === '/api/pools/nodes') return send(res, 200, data.poolNodes());
+    if (path === '/api/pools/vip') {
+      if (method === 'PUT') {
+        const b = await readBody(req);
+        const next = {
+          node_pattern: String(b.node_pattern || ''),
+          nodes: Array.isArray(b.nodes) ? b.nodes.map((x: unknown) => String(x)) : [],
+        };
+        if (next.node_pattern) {
+          try {
+            new RegExp(next.node_pattern);
+          } catch (e) {
+            return send(res, 400, { error: 'vip.node_pattern: invalid regexp: ' + (e as Error).message });
+          }
+        }
+        await sleep(250); // 真实节点上只写 yaml，不重载 mihomo
+        return send(res, 200, data.poolVIP(!!b.dry_run, next));
+      }
+      return send(res, 200, data.poolVIP());
+    }
     if (path === '/api/pool/terminals') return send(res, 200, data.poolTerminals(pins));
     if (path === '/api/nodes/health') return send(res, 200, data.nodesHealth());
     if (path === '/api/pool/transitions') return send(res, 200, data.transitions());
+    if (path === '/api/pool/rollback' && method === 'POST') {
+      const body = await readBody(req);
+      await sleep(900); // 真实节点上会重渲染 + 热重载
+      const last = data.transitions().transitions.at(-1);
+      return send(res, 200, {
+        steps_requested: Math.max(1, Number(body.steps) || 1),
+        steps_applied: 1,
+        reverted_transition_types: last ? [last.type] : undefined,
+        new_pool: last?.pool_after || [],
+        quarantined: last?.added || [],
+        quarantine_until: new Date(Date.now() + 3600_000).toISOString(),
+      });
+    }
     if (path === '/api/pool/terminal') {
       const ip = url.searchParams.get('ip');
       if (!ip) return send(res, 400, { error: 'missing ?ip= query parameter' });

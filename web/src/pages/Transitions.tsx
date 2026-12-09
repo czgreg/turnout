@@ -1,5 +1,19 @@
-import { useMemo } from 'react';
-import { Alert, Card, Empty, Grid, Space, Statistic, Table, Tag } from '@arco-design/web-react';
+import { useMemo, useState } from 'react';
+import {
+  Alert,
+  Button,
+  Card,
+  Empty,
+  Grid,
+  Message,
+  Modal,
+  Space,
+  Statistic,
+  Table,
+  Tag,
+} from '@arco-design/web-react';
+import { IconHistory } from '@arco-design/web-react/icon';
+import * as api from '../api';
 import type { Snapshot } from '../snapshot';
 import type { Transition } from '../types';
 import { ago, fmtTime, splitNode } from '../format';
@@ -31,12 +45,47 @@ function NodeTags({ list, color }: { list?: string[]; color: string }) {
   );
 }
 
-export default function TransitionsPage({ snap }: { snap: Snapshot }) {
+export default function TransitionsPage({ snap, reload }: { snap: Snapshot; reload?: () => Promise<void> }) {
+  const [rolling, setRolling] = useState(false);
   const data = snap.trans.data;
   const stab = snap.status.data?.pool_stability_24h;
   const list = useMemo(() => (data?.transitions || []).slice().reverse(), [data]);
   const quarantine = Object.entries(data?.quarantine || {});
   const types = Array.from(new Set(list.map((t) => t.type)));
+
+  // 回滚是破坏性操作（会把刚选进来的节点撤下并隔离 1 小时），所以先确认，
+  // 并把「会发生什么」写清楚 —— 运营方在事故中点的按钮不该有歧义。
+  const onRollback = () => {
+    Modal.confirm({
+      title: '回滚最近一次池变更？',
+      content: (
+        <div>
+          <p>
+            撤销审计日志里最近一条换池 / 紧急剔除，并把被撤下的节点隔离 1 小时 —— 期间打分不会再把它们
+            选回池里。只有 pool_mode=auto 时可用。
+          </p>
+          <p className="dim">完成后会立即重渲染并热重载 mihomo，终端出口可能变化。</p>
+        </div>
+      ),
+      okText: '回滚',
+      cancelText: '取消',
+      onOk: async () => {
+        setRolling(true);
+        try {
+          const r = await api.poolRollback(1);
+          Message.success(
+            `已回滚 ${r.steps_applied} 步` +
+              (r.quarantined?.length ? `，隔离 ${r.quarantined.length} 个节点` : ''),
+          );
+          await reload?.();
+        } catch (e) {
+          Message.error((e as Error).message);
+        } finally {
+          setRolling(false);
+        }
+      },
+    });
+  };
 
   if (snap.trans.err) {
     return (
@@ -80,7 +129,24 @@ export default function TransitionsPage({ snap }: { snap: Snapshot }) {
         />
       )}
 
-      <Card bordered={false} title="池组成变更" extra={<span className="dim">频繁变更说明打分在抖动 · 最近 {list.length} 条</span>}>
+      <Card
+        bordered={false}
+        title="池组成变更"
+        extra={
+          <Space size={10}>
+            <span className="dim">频繁变更说明打分在抖动 · 最近 {list.length} 条</span>
+            <Button
+              size="small"
+              icon={<IconHistory />}
+              loading={rolling}
+              disabled={!list.length}
+              onClick={onRollback}
+            >
+              回滚最近一次
+            </Button>
+          </Space>
+        }
+      >
         <Table
           rowKey={(t: Transition) => t.at + t.type}
           data={list}

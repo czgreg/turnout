@@ -124,42 +124,28 @@ for HOST in "${HOSTS[@]}"; do
   # Verify
   log "  verifying ..."
   sleep 3
-  # TURNOUT_TOKEN, when exported, authenticates against api.token. Unset →
-  # no header, correct for nodes that leave api.token empty.
+  # Authentication is a login, not a bearer token: run the same helper the
+  # Makefile uses, writing the session cookie to a temp jar. Credentials come
+  # from TURNOUT_USER / TURNOUT_PASSWORD (default turnout/turnout).
   #
-  # Auth header as a single optional arg rather than an array: under `set -u`,
-  # bash <4.4 (macOS's system /bin/bash is 3.2) treats "${AUTH[@]}" on an
-  # EMPTY array as an unbound-variable error, not "expands to nothing". That
-  # aborted verification after an install had already succeeded — the deploy
-  # looked failed while production was actually fine. Same bug and same fix
-  # as scripts/redeploy-full.sh:88-92; this copy was missed then, and bit on
-  # 2026-09-09 deploying 557ba03 to 92.
-  # Token: TURNOUT_TOKEN if exported (legacy api.token nodes), else the
-  # node's token file read over ssh — the deploy user already has sudo bash.
-  TOKEN="${TURNOUT_TOKEN:-}"
-  [ -n "$TOKEN" ] || TOKEN=$($SSH "sudo -n bash -c 'tr -d \"[:space:]\" < /var/lib/turnout/api-token 2>/dev/null'" 2>/dev/null || true)
-  AUTHOPT=""
-  [ -n "$TOKEN" ] && AUTHOPT="Authorization: Bearer $TOKEN"
   # The API speaks HTTPS with a self-signed certificate (api.tls); pin its
   # public key, read over this same SSH session. --refresh: a first deploy
   # has just minted the key, and a stale cached pin would fail closed.
   PIN=$(scripts/api-pin.sh --refresh "$REMOTE_USER@$HOST" 2>/dev/null || true)
   [ -n "$PIN" ] || fail "$HOST: could not read the API certificate pin over ssh — check 'journalctl -u turnout-gateway'"
-  if [ -n "$AUTHOPT" ]; then
-    DEPLOYED_VER=$(curl -s -m6 -k --pinnedpubkey "sha256//$PIN" -H "$AUTHOPT" "https://$HOST:18080/api/proxies/active" \
-      | python3 -c "import sys,json;print(json.load(sys.stdin)['turnout']['gateway_version'])" 2>/dev/null || echo "API_UNREACHABLE")
+  JAR=$(mktemp)
+  if ! scripts/api-login.sh "https://$HOST:18080" "$JAR" -m6 -k --pinnedpubkey "sha256//$PIN" 2>/dev/null; then
+    # A login that fails for any reason other than bad credentials means the
+    # API is not answering yet; report the version as unreachable.
+    DEPLOYED_VER=API_UNREACHABLE
   else
-    DEPLOYED_VER=$(curl -s -m6 -k --pinnedpubkey "sha256//$PIN" "https://$HOST:18080/api/proxies/active" \
+    DEPLOYED_VER=$(curl -s -m6 -k --pinnedpubkey "sha256//$PIN" -b "$JAR" \
+      "https://$HOST:18080/api/proxies/active" \
       | python3 -c "import sys,json;print(json.load(sys.stdin)['turnout']['gateway_version'])" 2>/dev/null || echo "API_UNREACHABLE")
   fi
+  rm -f "$JAR"
   if [ "$DEPLOYED_VER" = "API_UNREACHABLE" ]; then
-    # A node without a token is up but closed (setup mode) — pending
-    # initialisation, not a failed deploy.
-    if curl -s -m6 -k --pinnedpubkey "sha256//$PIN" "https://$HOST:18080/api/auth/state" 2>/dev/null | grep -q '"setup"'; then
-      ok "  $HOST is up and WAITING FOR SETUP — make tls-info / make setup-code NODE=$REMOTE_USER@$HOST, then initialise at https://$HOST:18080/ui/"
-      continue
-    fi
-    fail "$HOST: API unreachable after restart — check 'journalctl -u turnout-gateway'"
+    fail "$HOST: API unreachable or login rejected after restart — check 'journalctl -u turnout-gateway' and TURNOUT_USER/TURNOUT_PASSWORD"
   fi
   ok "  $HOST running version $DEPLOYED_VER"
 

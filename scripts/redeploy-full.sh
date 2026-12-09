@@ -114,23 +114,37 @@ EXIT=$(grep '^INSTALL_EXIT=' "/tmp/install-${HOST}-${TS}.log" | tail -1 | cut -d
 # vantage point that works wherever the operator happens to sit.
 log "verifying $HOST API from the node (may take a few seconds while services restart)"
 sleep 6
-# The probe runs on the node under sudo so it can read the API token file
-# (0600, root) and trust the node's own certificate. TURNOUT_TOKEN, when
-# exported here, overrides the file — only needed for a node still on a
-# legacy api.token in gateway.yaml. It travels as the first stdin line, not
-# on a command line, so it never shows up in ps on either side.
+# The probe runs on the node from loopback: the segment may be diverted, and
+# only loopback works wherever the operator sits. It logs in with the console
+# account (TURNOUT_USER / TURNOUT_PASSWORD, default turnout/turnout) and
+# reuses the session cookie for the version call. Credentials travel as the
+# first two stdin lines, not on a command line, so they never show up in ps.
 probe_api() {
-  { printf '%s\n' "${TURNOUT_TOKEN:-}"; cat <<'REMOTE'
-TOKFILE=/var/lib/turnout/api-token
-[ -z "$TOK" ] && [ -r "$TOKFILE" ] && TOK=$(tr -d '[:space:]' < "$TOKFILE")
+  { printf '%s\n%s\n' "${TURNOUT_USER:-turnout}" "${TURNOUT_PASSWORD:-turnout}"; cat <<'REMOTE'
+read -r TUSER
+read -r TPASS
+body=$(USER="$TUSER" PASS="$TPASS" python3 -c 'import json,os;print(json.dumps({"username":os.environ["USER"],"password":os.environ["PASS"]}))' 2>/dev/null) || exit 0
+jar=$(mktemp)
 args=(-s --max-time 6)
-[ -n "$TOK" ] && args+=(-H "Authorization: Bearer $TOK")
 # https with the node's own certificate (api.tls); plain http as a fallback
 # for a node that still runs a pre-TLS binary.
-curl "${args[@]}" --cacert /var/lib/turnout/api-tls/cert.pem https://127.0.0.1:18080/api/proxies/active 2>/dev/null \
-  || curl "${args[@]}" http://127.0.0.1:18080/api/proxies/active 2>/dev/null
+base=https://127.0.0.1:18080
+tls=(--cacert /var/lib/turnout/api-tls/cert.pem)
+if ! curl "${args[@]}" "${tls[@]}" -o /dev/null "$base/healthz" 2>/dev/null; then
+  base=http://127.0.0.1:18080
+  tls=()
+fi
+code=$(curl "${args[@]}" "${tls[@]}" -o /dev/null -w '%{http_code}' -c "$jar" \
+  -H 'Content-Type: application/json' --data "$body" "$base/api/auth/login" 2>/dev/null)
+if [ "$code" != 200 ]; then
+  echo "{\"error\":\"login failed: $code\"}"
+  rm -f "$jar"
+  exit 0
+fi
+curl "${args[@]}" "${tls[@]}" -b "$jar" "$base/api/proxies/active" 2>/dev/null
+rm -f "$jar"
 REMOTE
-  } | $SSH "sudo -n bash -c 'read -r TOK; export TOK; exec bash -s'" 2>/dev/null || true
+  } | $SSH "sudo -n bash -s" 2>/dev/null || true
 }
 RESP=""
 for i in 1 2 3; do
@@ -140,22 +154,10 @@ for i in 1 2 3; do
 done
 [ -n "$RESP" ] || fail "API on $HOST unreachable from the node itself — check 'journalctl -u turnout-gateway' on the node"
 
-# A node without a token is in setup mode: the API is up but closed until an
-# operator initialises it in the console. That is a pending step, not a
-# failed deploy.
-if printf '%s' "$RESP" | grep -q '"setup_required"'; then
-  ok "$HOST is up and WAITING FOR SETUP — every /api/* answers 401 until you initialise it:"
-  ok "  1. make tls-info NODE=<user>@$HOST     (note fingerprint_sha256)"
-  ok "  2. open https://$HOST:18080/ui/ and check the browser shows the same fingerprint"
-  ok "  3. make setup-code NODE=<user>@$HOST   (or the ops Lark group) and complete setup"
-  ok "redeploy-full done for $HOST (version not verified: API closed until setup). yaml backup on the node at /etc/turnout/gateway.yaml.bak.<ts>"
-  exit 0
-fi
-
 VER=$(printf '%s' "$RESP" | python3 -c "import sys,json; print(json.load(sys.stdin)['turnout']['gateway_version'])" 2>/dev/null || echo UNKNOWN)
 SVC=$(printf '%s' "$RESP" | python3 -c "import sys,json; print(json.load(sys.stdin)['turnout']['services'])" 2>/dev/null || echo UNKNOWN)
-[ "$VER" = "UNKNOWN" ] && printf '%s' "$RESP" | grep -q '"unauthorized"' \
-  && fail "$HOST: API answered 401 — the token on the node does not match (legacy api.token? export TURNOUT_TOKEN)"
+[ "$VER" = "UNKNOWN" ] && printf '%s' "$RESP" | grep -q 'login failed' \
+  && fail "$HOST: API login rejected — set TURNOUT_USER/TURNOUT_PASSWORD (default turnout/turnout), or make reset-admin"
 ok "$HOST is on gateway_version=$VER  services=$SVC"
 
 ok "redeploy-full done for $HOST. yaml backup on the node at /etc/turnout/gateway.yaml.bak.<ts>"

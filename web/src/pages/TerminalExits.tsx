@@ -30,6 +30,8 @@ import type { PoolNodeEntry, PoolsNodesView, TerminalExitRow, TerminalExitsView,
 
 const classLabel = (name: string) => (name ? name.replace(/-pool$/, '').toUpperCase() : '默认（非 AI）');
 
+const IP_RE = /^\d{1,3}(\.\d{1,3}){3}$/;
+
 /** 一行里某类的当前 pin（没有则 undefined）。 */
 function pinOf(pins: TerminalPin[], ip: string, cls: string): TerminalPin | undefined {
   return pins.find((p) => p.ip === ip && p.class === cls);
@@ -41,7 +43,9 @@ export default function TerminalExits() {
   const [loading, setLoading] = useState(false);
   const [err, setErr] = useState('');
   const [q, setQ] = useState('');
-  const [editing, setEditing] = useState<TerminalExitRow | null>(null);
+  // 编辑的目标是一个具体地址，不是表格行：桶模式下表格里没有可编辑的行。
+  const [editing, setEditing] = useState<string | null>(null);
+  const [editIp, setEditIp] = useState('');
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -61,6 +65,14 @@ export default function TerminalExits() {
     void load();
   }, [load]);
 
+  // VIP 集合：出口单元格里标出「这条链路落在 VIP 节点上」，这通常是运营方
+  // 最想一眼确认的事（VIP 用户是否真的走了 VIP 节点）。
+  const vipSet = useMemo(() => {
+    const set = new Set<string>();
+    if (nodes) [...nodes.pools, nodes.other].forEach((c) => c.nodes.forEach((n) => n.vip && set.add(n.name)));
+    return set;
+  }, [nodes]);
+
   // 每类可选的候选节点；默认类取「其他」里 candidate=true 的节点。
   const candidates = useMemo(() => {
     const m: Record<string, PoolNodeEntry[]> = {};
@@ -71,6 +83,16 @@ export default function TerminalExits() {
     return m;
   }, [nodes]);
 
+  // 打开任意地址的编辑框：桶模式下表格里全是桶，具体地址只能从这里进。
+  const startEdit = () => {
+    const v = editIp.trim();
+    if (!IP_RE.test(v)) {
+      Message.error('请输入 IPv4 地址，例如 10.1.2.42');
+      return;
+    }
+    setEditing(v);
+  };
+
   const rows = useMemo(() => {
     const all = view?.terminals || [];
     const needle = q.trim().toLowerCase();
@@ -80,25 +102,32 @@ export default function TerminalExits() {
 
   const columns: TableColumnProps<TerminalExitRow>[] = [
     {
-      title: '终端 IP',
+      title: '终端 / 桶',
       dataIndex: 'ip',
       fixed: 'left',
-      width: 210,
-      render: (_, r) => (
-        <Space size={6}>
-          <span className="mono">{r.ip}</span>
-          {r.bucket ? (
-            <Tooltip content="suffix 桶：这 1024 个地址共享同一对出口；pin 仍按单个地址生效">
-              <Tag size="small" color="orange">桶</Tag>
+      width: 230,
+      render: (_, r) =>
+        r.bucket ? (
+          <Space size={6}>
+            <Tooltip
+              content={
+                `suffix 桶：${r.match} 匹配低 ${r.match.split('/')[1]} 位相同的全部 1024 个地址` +
+                '（例如 x.x.x.' + r.ip.split('.')[3] + ' 与 x.x.x.' + (Number(r.ip.split('.')[3]) + 256) + ' …）。' +
+                'pin 按单个地址生效，用上方「编辑 IP」'
+              }
+            >
+              <span className="mono">{r.match}</span>
             </Tooltip>
-          ) : null}
-        </Space>
-      ),
+            <Tag size="small" color="orange">桶</Tag>
+          </Space>
+        ) : (
+          <span className="mono">{r.ip}</span>
+        ),
     },
     {
       title: '默认（非 AI）',
       width: 260,
-      render: (_, r) => <ExitCell exit={r.default} />,
+      render: (_, r) => <ExitCell exit={r.default} vip={vipSet} />,
     },
     ...(view?.pools || []).map((p) => ({
       title: classLabel(p),
@@ -106,7 +135,7 @@ export default function TerminalExits() {
       width: 260,
       render: (_: unknown, r: TerminalExitRow) => {
         const e = (r.pools || []).find((x) => x.pool === p);
-        return e ? <ExitCell exit={e} /> : <span className="dim">—</span>;
+        return e ? <ExitCell exit={e} vip={vipSet} /> : <span className="dim">—</span>;
       },
     })),
     {
@@ -115,11 +144,11 @@ export default function TerminalExits() {
       fixed: 'right',
       render: (_, r) =>
         r.bucket ? (
-          <Tooltip content="桶没有唯一地址，不能按 IP 钉出口">
+          <Tooltip content="桶代表 1024 个地址，没有唯一主人；要钉具体地址请用上方「编辑 IP」">
             <span className="dim">—</span>
           </Tooltip>
         ) : (
-          <Button size="small" icon={<IconEdit />} onClick={() => setEditing(r)}>
+          <Button size="small" icon={<IconEdit />} onClick={() => setEditing(r.ip)}>
             编辑
           </Button>
         ),
@@ -158,11 +187,29 @@ export default function TerminalExits() {
               placeholder="按 IP 筛选"
               value={q}
               onChange={setQ}
-              style={{ width: 200 }}
+              style={{ width: 170 }}
             />
             <Button icon={<IconRefresh />} loading={loading} onClick={load}>
               刷新
             </Button>
+          </div>
+          <div className="summary-item">
+            <span className="dim">编辑某个 IP 的出口</span>
+            <Space size={6}>
+              <Input
+                allowClear
+                prefix={<IconEdit />}
+                placeholder="10.1.2.42"
+                value={editIp}
+                onChange={setEditIp}
+                onPressEnter={() => startEdit()}
+                style={{ width: 160 }}
+              />
+              <Button onClick={startEdit} disabled={!editIp.trim()}>
+                编辑
+              </Button>
+            </Space>
+            <span className="dim small">可钉在同一桶内的任意地址</span>
           </div>
         </div>
       </Card>
@@ -200,7 +247,7 @@ export default function TerminalExits() {
 
       {editing && view && (
         <EditModal
-          row={editing}
+          ip={editing}
           pools={view.pools}
           pins={view.pins}
           candidates={candidates}
@@ -215,17 +262,27 @@ export default function TerminalExits() {
   );
 }
 
-function ExitCell({ exit }: { exit: TerminalExitRow['default'] }) {
+function ExitCell({ exit, vip }: { exit: TerminalExitRow['default']; vip: Set<string> }) {
   if (!exit.primary) return <span className="dim">无渲染成员</span>;
   return (
     <div className="exit-cell">
       <div className="exit-line">
         <span className="role small">P</span>
+        {vip.has(exit.primary) && (
+          <Tooltip content="VIP 节点">
+            <span className="vip-mark">★</span>
+          </Tooltip>
+        )}
         <span className="mono ellipsis">{exit.primary}</span>
         {exit.pinned ? <Tag size="small" color="gold">已钉住</Tag> : null}
       </div>
       <div className="exit-line dim">
         <span className="role small">S</span>
+        {exit.secondary && vip.has(exit.secondary) && (
+          <Tooltip content="VIP 节点">
+            <span className="vip-mark">★</span>
+          </Tooltip>
+        )}
         <span className="mono ellipsis">{exit.secondary || '—'}</span>
       </div>
     </div>
@@ -235,14 +292,14 @@ function ExitCell({ exit }: { exit: TerminalExitRow['default'] }) {
 // EditModal 只提交操作者真正改过的类：没动的类不出现在 body 里，服务端按
 // 合并语义保留原 pin。空的 '' 表示清除该类 pin、回到自动 HRW。
 function EditModal({
-  row,
+  ip,
   pools,
   pins,
   candidates,
   onClose,
   onSaved,
 }: {
-  row: TerminalExitRow;
+  ip: string;
   pools: string[];
   pins: TerminalPin[];
   candidates: Record<string, PoolNodeEntry[]>;
@@ -255,7 +312,7 @@ function EditModal({
 
   const classes = ['', ...pools];
 
-  const initial = (cls: string) => pinOf(pins, row.ip, cls)?.node ?? '';
+  const initial = (cls: string) => pinOf(pins, ip, cls)?.node ?? '';
   const valueOf = (cls: string) => (cls in draft ? draft[cls] : initial(cls));
 
   const save = async () => {
@@ -276,8 +333,8 @@ function EditModal({
     setSaving(true);
     setErr('');
     try {
-      await api.putTerminalPin(row.ip, body);
-      Message.success(`已更新 ${row.ip} 的出口`);
+      await api.putTerminalPin(ip, body);
+      Message.success(`已更新 ${ip} 的出口`);
       await onSaved();
     } catch (e) {
       setErr((e as Error).message);
@@ -289,7 +346,7 @@ function EditModal({
   return (
     <Modal
       visible
-      title={`修改出口 · ${row.ip}`}
+      title={`修改出口 · ${ip}`}
       okText="保存并热重载"
       cancelText="取消"
       onOk={save}

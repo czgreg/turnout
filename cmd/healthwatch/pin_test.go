@@ -50,14 +50,14 @@ func TestPinAPI(t *testing.T) {
 		t.Fatal(err)
 	}
 	var out struct{ OK bool }
-	if code, _, err := getJSON(context.Background(), base, "/healthz", &out, ""); err != nil || code != 200 || !out.OK {
+	if code, _, err := getJSON(context.Background(), base, "/healthz", &out); err != nil || code != 200 || !out.OK {
 		t.Fatalf("pinned to the right key: code=%d err=%v out=%+v", code, err, out)
 	}
 
 	if err := pinAPI(filepath.Join(otherDir, "cert.pem")); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := getJSON(context.Background(), base, "/healthz", nil, ""); err == nil {
+	if _, _, err := getJSON(context.Background(), base, "/healthz", nil); err == nil {
 		t.Fatal("pinned to a different key: request must fail")
 	}
 }

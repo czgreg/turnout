@@ -29,6 +29,7 @@ Exit codes: 0 ok, 1 API unreachable (nothing appended).
 """
 
 import argparse
+import http.cookiejar
 import json
 import os
 import ssl
@@ -64,27 +65,60 @@ def tls_context(api):
     return ssl.create_default_context(cafile=DEFAULT_API_CERT)
 
 
-def api_token():
-    """TURNOUT_TOKEN wins; otherwise the node's token file (re-read each call,
-    so a rotation in the console needs no restart)."""
-    tok = os.environ.get("TURNOUT_TOKEN", "")
-    if tok:
-        return tok
-    path = os.environ.get("TURNOUT_API_TOKEN_FILE", "/var/lib/turnout/api-token")
-    try:
-        with open(path) as f:
-            return f.read().strip()
-    except OSError:
-        return ""
+# One session per run. The control plane takes a username/password login and
+# keeps the session in an HttpOnly cookie; http.cookiejar gives urllib a jar
+# without any token file. Credentials: TURNOUT_USER / TURNOUT_PASSWORD,
+# default turnout/turnout (the console's 账号安全 page changes them).
+API_USER = os.environ.get("TURNOUT_USER", "turnout")
+API_PASSWORD = os.environ.get("TURNOUT_PASSWORD", "turnout")
+_jar = http.cookiejar.CookieJar()
+_opener = None
+_logged_in = False
+
+
+def opener_for(api):
+    global _opener
+    if _opener is None:
+        _opener = urllib.request.build_opener(
+            urllib.request.HTTPCookieProcessor(_jar),
+            urllib.request.HTTPSHandler(context=tls_context(api)),
+        )
+    return _opener
+
+
+def login(api, timeout=8):
+    """Log in once per process; raises urllib.error.HTTPError on bad creds."""
+    global _logged_in
+    if _logged_in:
+        return
+    body = json.dumps({"username": API_USER, "password": API_PASSWORD}).encode()
+    req = urllib.request.Request(
+        api.rstrip("/") + "/api/auth/login",
+        data=body,
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    with opener_for(api).open(req, timeout=timeout) as r:
+        r.read()
+    _logged_in = True
 
 
 def get_json(api, path, timeout=8):
+    login(api, timeout)
     req = urllib.request.Request(api.rstrip("/") + path)
-    tok = api_token()
-    if tok:
-        req.add_header("Authorization", "Bearer " + tok)
-    with urllib.request.urlopen(req, timeout=timeout, context=tls_context(api)) as r:
-        return json.load(r)
+    try:
+        with opener_for(api).open(req, timeout=timeout) as r:
+            return json.load(r)
+    except urllib.error.HTTPError as e:
+        if e.code != 401:
+            raise
+        # Session died (12h TTL between samples of a 2h timer is not supposed
+        # to happen, but a restarted node can rotate it): log in again.
+        global _logged_in
+        _logged_in = False
+        login(api, timeout)
+        with opener_for(api).open(req, timeout=timeout) as r:
+            return json.load(r)
 
 
 def load_state(path):

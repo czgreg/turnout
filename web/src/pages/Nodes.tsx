@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   Alert,
   Badge,
@@ -14,6 +14,7 @@ import {
 } from '@arco-design/web-react';
 import type { TableColumnProps } from '@arco-design/web-react';
 import { IconSearch } from '@arco-design/web-react/icon';
+import * as api from '../api';
 import type { Snapshot } from '../snapshot';
 import type { NodeHealth } from '../types';
 import { ago, fmtMs, fmtRate, fmtTime, probeLabel, splitNode } from '../format';
@@ -30,6 +31,26 @@ export default function Nodes({ snap }: { snap: Snapshot }) {
   const [poolOnly, setPoolOnly] = useState(false);
   const [sub, setSub] = useState<string | undefined>();
   const [classPool, setClassPool] = useState<string | undefined>();
+  const [vipOnly, setVipOnly] = useState(false);
+  // VIP 是运营方在 gateway.yaml 里声明的分类（/api/pools/vip），不在
+  // /api/nodes/health 里。取一次并集即可 —— 它和数据面无关，不会随打分变化。
+  const [vipTags, setVipTags] = useState<Set<string>>(() => new Set());
+  useEffect(() => {
+    let alive = true;
+    api
+      .getPoolNodes()
+      .then((v) => {
+        if (!alive) return;
+        const set = new Set<string>();
+        [...v.pools, v.other].forEach((c) => c.nodes.forEach((n) => n.vip && set.add(n.name)));
+        setVipTags(set);
+      })
+      // 失败就只是不显示 VIP 标记，不值得把整个页面变成错误态。
+      .catch(() => undefined);
+    return () => {
+      alive = false;
+    };
+  }, []);
   const health = snap.health.data;
   const nodes = health?.nodes || [];
   const th = health?.thresholds || {};
@@ -70,12 +91,13 @@ export default function Nodes({ snap }: { snap: Snapshot }) {
     const needle = q.trim().toLowerCase();
     return nodes
       .filter((n) => (classPool ? (nodePools[n.name] || []).includes(classPool) : !poolOnly || n.in_pool))
+      .filter((n) => !vipOnly || vipTags.has(n.name))
       .filter((n) => !sub || n.sub === sub)
       .filter((n) => !needle || (n.name + ' ' + (n.sub || '')).toLowerCase().includes(needle))
       .slice()
       // In-pool first, then p95 ascending — the order an operator scans in.
       .sort((a, b) => (a.in_pool !== b.in_pool ? (a.in_pool ? -1 : 1) : num(a.rtt_p95_ms) - num(b.rtt_p95_ms)));
-  }, [nodes, q, poolOnly, sub, classPool, nodePools]);
+  }, [nodes, q, poolOnly, sub, classPool, nodePools, vipOnly, vipTags]);
 
   const columns: TableColumnProps<NodeHealth>[] = [
     {
@@ -91,6 +113,11 @@ export default function Nodes({ snap }: { snap: Snapshot }) {
             <Space size={4} className="node-meta">
               <span className="node-sub">{n.sub || '—'}</span>
               {n.in_pool ? <Tag color="arcoblue" size="small">在池</Tag> : <Tag size="small">不在池</Tag>}
+              {vipTags.has(n.name) && (
+                <Tooltip content="运营方在 gateway.yaml 的 vip 规则里声明的节点（池节点页可编辑）">
+                  <Tag color="gold" size="small">VIP</Tag>
+                </Tooltip>
+              )}
               {(nodePools[n.name] || []).map((p) => (
                 <Tag key={p} color="purple" size="small">{classLabel(p)}</Tag>
               ))}
@@ -250,6 +277,9 @@ export default function Nodes({ snap }: { snap: Snapshot }) {
             />
             <Checkbox checked={poolOnly} onChange={setPoolOnly}>
               只看默认池
+            </Checkbox>
+            <Checkbox checked={vipOnly} onChange={setVipOnly}>
+              只看 VIP
             </Checkbox>
             {classPools.length > 0 && (
               <Select

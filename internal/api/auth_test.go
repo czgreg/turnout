@@ -2,45 +2,48 @@ package api
 
 import (
 	"bytes"
+	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
-	"sync"
 	"testing"
+	"time"
 
 	"github.com/turnout-gateway/turnout-gateway/internal/config"
-	"github.com/turnout-gateway/turnout-gateway/internal/configstore"
-)
-
-const (
-	tokA = "tgw_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
-	tokB = "tgw_BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB"
 )
 
 type authFixture struct {
-	t     *testing.T
-	dir   string
-	yaml  string
-	cfg   *config.Config
-	store *configstore.Store
-	auth  *Auth
-	h     http.Handler
+	t    *testing.T
+	dir  string
+	yaml string
+	cfg  *config.Config
+	auth *Auth
+	h    http.Handler
+	now  time.Time
+	ttl  time.Duration
 }
 
-// newAuthFixture loads a gateway.yaml (extra is appended under api:) with
-// the token file in a temp dir, then builds the real server mux around it.
-func newAuthFixture(t *testing.T, apiExtra string) *authFixture {
+// newAuthFixture builds a real server mux around a temporary credentials
+// file and a controllable clock.
+func newAuthFixture(t *testing.T, ttl time.Duration) *authFixture {
 	t.Helper()
 	dir := t.TempDir()
 	yamlPath := filepath.Join(dir, "gateway.yaml")
-	body := "api:\n  listen: \"127.0.0.1:18080\"\n  token_file: " + filepath.Join(dir, "api-token") + "\n" + apiExtra
+	body := "api:\n  listen: \"127.0.0.1:18080\"\n  credentials_file: " + filepath.Join(dir, "credentials.json") + "\n"
 	if err := os.WriteFile(yamlPath, []byte(body), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	f := &authFixture{t: t, dir: dir, yaml: yamlPath}
+	f := &authFixture{
+		t:    t,
+		dir:  dir,
+		yaml: yamlPath,
+		now:  time.Date(2026, 12, 8, 9, 0, 0, 0, time.UTC),
+		ttl:  ttl,
+	}
 	f.reload()
 	return f
 }
@@ -53,16 +56,19 @@ func (f *authFixture) reload() {
 		f.t.Fatal(err)
 	}
 	f.cfg = cfg
-	f.store = configstore.New(f.yaml)
-	a, err := NewAuth(AuthOptions{Cfg: cfg, Store: f.store, Fingerprint: "AA:BB"})
+	a, err := NewAuth(AuthOptions{
+		Cfg: cfg,
+		TTL: f.ttl,
+		Now: func() time.Time { return f.now },
+	})
 	if err != nil {
 		f.t.Fatal(err)
 	}
 	f.auth = a
-	f.h = NewServer(Deps{Cfg: cfg, Store: f.store, Auth: a}).srv.Handler
+	f.h = NewServer(Deps{Cfg: cfg, Auth: a}).srv.Handler
 }
 
-func (f *authFixture) do(method, path, token string, body any) *httptest.ResponseRecorder {
+func (f *authFixture) do(method, path string, cookie *http.Cookie, body any) *httptest.ResponseRecorder {
 	f.t.Helper()
 	var rdr *bytes.Reader
 	if body != nil {
@@ -73,27 +79,33 @@ func (f *authFixture) do(method, path, token string, body any) *httptest.Respons
 	}
 	req := httptest.NewRequest(method, path, rdr)
 	req.RemoteAddr = "10.1.3.77:5555"
-	if token != "" {
-		req.Header.Set("Authorization", "Bearer "+token)
+	if cookie != nil {
+		req.AddCookie(cookie)
 	}
 	rec := httptest.NewRecorder()
 	f.h.ServeHTTP(rec, req)
 	return rec
 }
 
-func (f *authFixture) code() string {
+func (f *authFixture) login(user, pass string) (*http.Cookie, *httptest.ResponseRecorder) {
 	f.t.Helper()
-	data, err := os.ReadFile(f.auth.SetupCodePath())
-	if err != nil {
-		f.t.Fatalf("read setup code: %v", err)
-	}
-	for _, line := range strings.Split(string(data), "\n") {
-		if v, ok := strings.CutPrefix(line, "setup_code="); ok {
-			return v
+	rec := f.do("POST", "/api/auth/login", nil, map[string]string{"username": user, "password": pass})
+	var cookie *http.Cookie
+	for _, c := range rec.Result().Cookies() {
+		if c.Name == sessionCookieName {
+			cookie = c
 		}
 	}
-	f.t.Fatalf("no setup_code line in %q", data)
-	return ""
+	return cookie, rec
+}
+
+func (f *authFixture) mustLogin() *http.Cookie {
+	f.t.Helper()
+	cookie, rec := f.login(DefaultAdminUser, DefaultAdminPassword)
+	if rec.Code != http.StatusOK || cookie == nil {
+		f.t.Fatalf("login = %d %q, want 200 + cookie", rec.Code, rec.Body)
+	}
+	return cookie
 }
 
 func errorOf(rec *httptest.ResponseRecorder) string {
@@ -104,243 +116,312 @@ func errorOf(rec *httptest.ResponseRecorder) string {
 	return body.Error
 }
 
-func TestSetupStateClosesEverything(t *testing.T) {
-	f := newAuthFixture(t, "")
+func TestDefaultAccountIsCreatedAndClosesEverythingElse(t *testing.T) {
+	f := newAuthFixture(t, 0)
 
-	if !f.auth.InSetup() {
-		t.Fatal("no token anywhere must mean setup state")
+	path := f.cfg.API.CredentialsPath()
+	fi, err := os.Stat(path)
+	if err != nil {
+		t.Fatalf("credentials file not created: %v", err)
 	}
-	rec := f.do("GET", "/api/status", "", nil)
-	if rec.Code != http.StatusUnauthorized || errorOf(rec) != "setup_required" {
-		t.Fatalf("GET /api/status in setup = %d %q, want 401 setup_required", rec.Code, rec.Body)
+	if fi.Mode().Perm() != 0o600 {
+		t.Errorf("credentials file mode = %o, want 600", fi.Mode().Perm())
 	}
-	// Even a token-shaped header does not open anything in setup state.
-	if rec := f.do("GET", "/api/auth/check", tokA, nil); rec.Code != http.StatusUnauthorized {
-		t.Fatalf("check in setup = %d, want 401", rec.Code)
+	raw, _ := os.ReadFile(path)
+	if strings.Contains(string(raw), `"password"`) || strings.Contains(string(raw), `"plaintext"`) {
+		t.Error("credentials file must not contain a plaintext password field")
+	}
+	if f.auth.Username() != DefaultAdminUser || !f.auth.IsDefaultPassword() {
+		t.Fatalf("defaults = %q/%v", f.auth.Username(), f.auth.IsDefaultPassword())
 	}
 
-	rec = f.do("GET", "/api/auth/state", "", nil)
+	// Unauthenticated state probe: password mode, no secret in the body.
+	rec := f.do("GET", "/api/auth/state", nil, nil)
 	var st AuthState
 	_ = json.Unmarshal(rec.Body.Bytes(), &st)
-	if rec.Code != 200 || st.State != "setup" || st.SetupCodeHint != f.auth.SetupCodePath() {
+	if rec.Code != 200 || st.State != "active" || st.AuthMode != "password" {
 		t.Fatalf("state = %d %+v", rec.Code, st)
 	}
-	if strings.Contains(rec.Body.String(), f.code()) {
-		t.Fatal("GET /api/auth/state must never carry the setup code")
+
+	// No cookie: guarded routes are closed.
+	if rec := f.do("GET", "/api/auth/check", nil, nil); rec.Code != http.StatusUnauthorized || errorOf(rec) != "unauthorized" {
+		t.Fatalf("check without session = %d %q", rec.Code, rec.Body)
 	}
 
-	fi, err := os.Stat(f.auth.SetupCodePath())
-	if err != nil {
-		t.Fatal(err)
+	cookie, rec := f.login(DefaultAdminUser, DefaultAdminPassword)
+	if rec.Code != http.StatusOK || cookie == nil {
+		t.Fatalf("login = %d %q", rec.Code, rec.Body)
 	}
-	if fi.Mode().Perm() != 0o600 {
-		t.Errorf("setup code file mode = %o, want 600", fi.Mode().Perm())
+	var res LoginResult
+	_ = json.Unmarshal(rec.Body.Bytes(), &res)
+	if res.Username != DefaultAdminUser || !res.DefaultCredentials {
+		t.Fatalf("login body = %+v", res)
 	}
-	data, _ := os.ReadFile(f.auth.SetupCodePath())
-	if !strings.Contains(string(data), "tls_fingerprint_sha256=AA:BB") {
-		t.Errorf("setup code file should carry the TLS fingerprint, got %q", data)
+	if !cookie.HttpOnly || cookie.SameSite != http.SameSiteStrictMode {
+		t.Errorf("session cookie flags = HttpOnly %v SameSite %v", cookie.HttpOnly, cookie.SameSite)
 	}
-	if len(normalizeCode(f.code())) != 20 {
-		t.Errorf("setup code %q is not 20 base32 chars", f.code())
+	if rec := f.do("GET", "/api/auth/check", cookie, nil); rec.Code != http.StatusNoContent {
+		t.Fatalf("check with session = %d, want 204", rec.Code)
+	}
+	rec = f.do("GET", "/api/auth/me", cookie, nil)
+	_ = json.Unmarshal(rec.Body.Bytes(), &res)
+	if rec.Code != 200 || res.Username != DefaultAdminUser || !res.DefaultCredentials {
+		t.Fatalf("me = %d %+v", rec.Code, res)
 	}
 }
 
-func TestSetupFlow(t *testing.T) {
-	f := newAuthFixture(t, "")
-	code := f.code()
+func TestLoginRejectsWrongCredentialsAndBadBodies(t *testing.T) {
+	f := newAuthFixture(t, 0)
 
-	if rec := f.do("POST", "/api/auth/setup", "", map[string]string{"token": tokA, "setup_code": "WRONG-CODE"}); rec.Code != http.StatusUnauthorized || errorOf(rec) != "invalid_setup_code" {
-		t.Fatalf("wrong code = %d %q", rec.Code, rec.Body)
+	cases := []struct {
+		name string
+		body any
+		code int
+		err  string
+	}{
+		{"wrong password", map[string]string{"username": DefaultAdminUser, "password": "nope"}, 401, "invalid_credentials"},
+		{"wrong username", map[string]string{"username": "admin", "password": DefaultAdminPassword}, 401, "invalid_credentials"},
+		{"empty", map[string]string{}, 401, "invalid_credentials"},
+		{"unknown field", map[string]any{"username": DefaultAdminUser, "password": DefaultAdminPassword, "extra": 1}, 400, ""},
 	}
-	if rec := f.do("POST", "/api/auth/setup", "", map[string]string{"token": "short", "setup_code": code}); rec.Code != http.StatusBadRequest {
-		t.Fatalf("bad token format = %d, want 400", rec.Code)
-	}
-	if rec := f.do("POST", "/api/auth/setup", "", map[string]any{"token": tokA, "setup_code": code, "extra": 1}); rec.Code != http.StatusBadRequest {
-		t.Fatalf("unknown field = %d, want 400", rec.Code)
-	}
-	// Lower-case, dash-free entry of the code is accepted.
-	loose := strings.ToLower(strings.ReplaceAll(code, "-", ""))
-	if rec := f.do("POST", "/api/auth/setup", "", map[string]string{"token": tokA, "setup_code": loose}); rec.Code != http.StatusNoContent {
-		t.Fatalf("setup = %d %q, want 204", rec.Code, rec.Body)
-	}
-
-	fi, err := os.Stat(f.cfg.API.TokenPath())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if fi.Mode().Perm() != 0o600 {
-		t.Errorf("token file mode = %o, want 600", fi.Mode().Perm())
-	}
-	if _, err := os.Stat(f.auth.SetupCodePath()); !os.IsNotExist(err) {
-		t.Error("setup code file must be deleted after setup")
-	}
-	if rec := f.do("GET", "/api/auth/check", tokA, nil); rec.Code != http.StatusNoContent {
-		t.Fatalf("check with new token = %d, want 204", rec.Code)
-	}
-	if rec := f.do("GET", "/api/auth/check", "", nil); rec.Code != http.StatusUnauthorized || errorOf(rec) != "unauthorized" {
-		t.Fatalf("check without token = %d %q", rec.Code, rec.Body)
-	}
-	if rec := f.do("POST", "/api/auth/setup", "", map[string]string{"token": tokB, "setup_code": code}); rec.Code != http.StatusConflict {
-		t.Fatalf("second setup = %d, want 409", rec.Code)
-	}
-
-	// Survives a restart from the file alone.
-	f.reload()
-	if f.auth.InSetup() || f.auth.Source() != TokenSourceFile {
-		t.Fatalf("after restart: setup=%v source=%q", f.auth.InSetup(), f.auth.Source())
-	}
-	if rec := f.do("GET", "/api/auth/check", tokA, nil); rec.Code != http.StatusNoContent {
-		t.Fatalf("check after restart = %d", rec.Code)
-	}
-}
-
-func TestConcurrentSetupHasOneWinner(t *testing.T) {
-	f := newAuthFixture(t, "")
-	code := f.code()
-	var wg sync.WaitGroup
-	results := make([]int, 16)
-	for i := range results {
-		wg.Add(1)
-		go func(i int) {
-			defer wg.Done()
-			tok := "tgw_" + strings.Repeat(string(rune('a'+i)), 43)
-			results[i] = f.do("POST", "/api/auth/setup", "", map[string]string{"token": tok, "setup_code": code}).Code
-		}(i)
-	}
-	wg.Wait()
-	wins := 0
-	for _, c := range results {
-		switch c {
-		case http.StatusNoContent:
-			wins++
-		case http.StatusConflict:
-		default:
-			t.Errorf("unexpected status %d", c)
+	for _, c := range cases {
+		rec := f.do("POST", "/api/auth/login", nil, c.body)
+		if rec.Code != c.code || (c.err != "" && errorOf(rec) != c.err) {
+			t.Errorf("%s = %d %q, want %d %q", c.name, rec.Code, rec.Body, c.code, c.err)
+		}
+		if len(rec.Result().Cookies()) != 0 {
+			t.Errorf("%s must not set a cookie", c.name)
 		}
 	}
-	if wins != 1 {
-		t.Fatalf("%d setups succeeded, want exactly 1", wins)
+
+	// A missing/empty body is a 400, not a panic.
+	if rec := f.do("POST", "/api/auth/login", nil, nil); rec.Code != http.StatusBadRequest {
+		t.Errorf("empty body = %d, want 400", rec.Code)
+	}
+	// Oversized body is rejected by the cap.
+	big := map[string]string{"username": DefaultAdminUser, "password": strings.Repeat("A", authBodyLimit)}
+	if rec := f.do("POST", "/api/auth/login", nil, big); rec.Code != http.StatusBadRequest {
+		t.Errorf("oversized body = %d, want 400", rec.Code)
 	}
 }
 
-func TestRotate(t *testing.T) {
-	f := newAuthFixture(t, "")
-	f.do("POST", "/api/auth/setup", "", map[string]string{"token": tokA, "setup_code": f.code()})
+func TestSessionExpiresAndForgeriesFail(t *testing.T) {
+	f := newAuthFixture(t, 30*time.Minute)
+	cookie := f.mustLogin()
 
-	if rec := f.do("POST", "/api/auth/rotate", "", map[string]string{"token": tokB}); rec.Code != http.StatusUnauthorized {
-		t.Fatalf("rotate without token = %d, want 401", rec.Code)
+	if rec := f.do("GET", "/api/auth/check", cookie, nil); rec.Code != http.StatusNoContent {
+		t.Fatalf("fresh session = %d", rec.Code)
 	}
-	if rec := f.do("POST", "/api/auth/rotate", tokA, map[string]string{"token": tokA}); rec.Code != http.StatusBadRequest {
-		t.Fatalf("rotate to same token = %d, want 400", rec.Code)
+	f.now = f.now.Add(31 * time.Minute)
+	if rec := f.do("GET", "/api/auth/check", cookie, nil); rec.Code != http.StatusUnauthorized {
+		t.Fatalf("expired session = %d, want 401", rec.Code)
 	}
-	if rec := f.do("POST", "/api/auth/rotate", tokA, map[string]string{"token": tokB}); rec.Code != http.StatusNoContent {
-		t.Fatalf("rotate = %d %q", rec.Code, rec.Body)
-	}
-	if rec := f.do("GET", "/api/auth/check", tokA, nil); rec.Code != http.StatusUnauthorized {
-		t.Fatalf("old token after rotate = %d, want 401", rec.Code)
-	}
-	if rec := f.do("GET", "/api/auth/check", tokB, nil); rec.Code != http.StatusNoContent {
-		t.Fatalf("new token after rotate = %d, want 204", rec.Code)
-	}
-	data, _ := os.ReadFile(f.cfg.API.TokenPath())
-	if strings.TrimSpace(string(data)) != tokB {
-		t.Errorf("token file = %q, want the rotated token", data)
+
+	// Unknown id, no signature to verify — must simply not exist.
+	bogus := &http.Cookie{Name: sessionCookieName, Value: "made-up"}
+	if rec := f.do("GET", "/api/auth/check", bogus, nil); rec.Code != http.StatusUnauthorized {
+		t.Fatalf("forged session = %d, want 401", rec.Code)
 	}
 }
 
-func TestLegacyYAMLTokenThenRotateClearsIt(t *testing.T) {
-	f := newAuthFixture(t, "  token: legacy-secret\n")
-	if f.auth.InSetup() || f.auth.Source() != TokenSourceYAML {
-		t.Fatalf("legacy token: setup=%v source=%q", f.auth.InSetup(), f.auth.Source())
+func TestLogoutKillsTheSession(t *testing.T) {
+	f := newAuthFixture(t, 0)
+	cookie := f.mustLogin()
+	if rec := f.do("POST", "/api/auth/logout", cookie, nil); rec.Code != http.StatusNoContent {
+		t.Fatalf("logout = %d", rec.Code)
 	}
-	if rec := f.do("GET", "/api/auth/check", "legacy-secret", nil); rec.Code != http.StatusNoContent {
-		t.Fatalf("legacy token check = %d", rec.Code)
+	if rec := f.do("GET", "/api/auth/check", cookie, nil); rec.Code != http.StatusUnauthorized {
+		t.Fatalf("session survived logout: %d", rec.Code)
 	}
-	if rec := f.do("POST", "/api/auth/rotate", "legacy-secret", map[string]string{"token": tokA}); rec.Code != http.StatusNoContent {
-		t.Fatalf("rotate from legacy = %d %q", rec.Code, rec.Body)
+	// Logging out without a session is still a clean 204.
+	if rec := f.do("POST", "/api/auth/logout", nil, nil); rec.Code != http.StatusNoContent {
+		t.Fatalf("anonymous logout = %d", rec.Code)
 	}
-	if f.cfg.API.Token != "" {
-		t.Error("rotation must clear api.token in memory")
+}
+
+func TestChangeCredentials(t *testing.T) {
+	f := newAuthFixture(t, 0)
+	oldCookie := f.mustLogin()
+
+	if rec := f.do("PUT", "/api/auth/credentials", oldCookie, map[string]string{
+		"current_password": "wrong", "username": "ops", "new_password": "s3cret-pass",
+	}); rec.Code != http.StatusUnauthorized {
+		t.Fatalf("wrong current password = %d, want 401", rec.Code)
 	}
-	onDisk, _ := os.ReadFile(f.yaml)
-	if strings.Contains(string(onDisk), "legacy-secret") {
-		t.Errorf("rotation must clear api.token in gateway.yaml, got:\n%s", onDisk)
+	if rec := f.do("PUT", "/api/auth/credentials", oldCookie, map[string]string{
+		"current_password": DefaultAdminPassword, "username": "ab", "new_password": "s3cret-pass",
+	}); rec.Code != http.StatusBadRequest {
+		t.Fatalf("short username = %d, want 400", rec.Code)
+	}
+	if rec := f.do("PUT", "/api/auth/credentials", oldCookie, map[string]string{
+		"current_password": DefaultAdminPassword, "username": "ops", "new_password": "123",
+	}); rec.Code != http.StatusBadRequest {
+		t.Fatalf("short password = %d, want 400", rec.Code)
+	}
+	// A caller without a session cannot even reach it.
+	if rec := f.do("PUT", "/api/auth/credentials", nil, map[string]string{
+		"current_password": DefaultAdminPassword, "username": "ops", "new_password": "s3cret-pass",
+	}); rec.Code != http.StatusUnauthorized {
+		t.Fatalf("unauthenticated change = %d, want 401", rec.Code)
+	}
+
+	rec := f.do("PUT", "/api/auth/credentials", oldCookie, map[string]string{
+		"current_password": DefaultAdminPassword, "username": "ops", "new_password": "s3cret-pass",
+	})
+	if rec.Code != 200 {
+		t.Fatalf("change = %d %q", rec.Code, rec.Body)
+	}
+	var newCookie *http.Cookie
+	for _, c := range rec.Result().Cookies() {
+		if c.Name == sessionCookieName {
+			newCookie = c
+		}
+	}
+	if newCookie == nil {
+		t.Fatal("change must keep the current tab logged in with a new session")
+	}
+	// Old sessions die with the old password.
+	if rec := f.do("GET", "/api/auth/check", oldCookie, nil); rec.Code != http.StatusUnauthorized {
+		t.Fatalf("old session survived the change: %d", rec.Code)
+	}
+	if rec := f.do("GET", "/api/auth/check", newCookie, nil); rec.Code != http.StatusNoContent {
+		t.Fatalf("new session = %d, want 204", rec.Code)
+	}
+
+	// Old credentials no longer work; the new ones do.
+	if _, rec := f.login(DefaultAdminUser, DefaultAdminPassword); rec.Code != http.StatusUnauthorized {
+		t.Fatalf("old password still works: %d", rec.Code)
+	}
+	cookie, rec := f.login("ops", "s3cret-pass")
+	if rec.Code != 200 || cookie == nil {
+		t.Fatalf("new login = %d %q", rec.Code, rec.Body)
+	}
+	var res LoginResult
+	_ = json.Unmarshal(rec.Body.Bytes(), &res)
+	if res.DefaultCredentials {
+		t.Error("default_credentials must be false after a change")
+	}
+
+	raw, _ := os.ReadFile(f.cfg.API.CredentialsPath())
+	if strings.Contains(string(raw), "s3cret-pass") {
+		t.Error("password must never be written in plaintext")
+	}
+	if !strings.Contains(string(raw), `"username": "ops"`) {
+		t.Errorf("credentials file did not keep the new username:\n%s", raw)
+	}
+
+	// Survives a restart.
+	f.reload()
+	if f.auth.IsDefaultPassword() || f.auth.Username() != "ops" {
+		t.Fatalf("after restart: default=%v user=%q", f.auth.IsDefaultPassword(), f.auth.Username())
+	}
+	if _, rec := f.login("ops", "s3cret-pass"); rec.Code != 200 {
+		t.Fatalf("login after restart = %d", rec.Code)
+	}
+}
+
+func TestMalformedCredentialsFileFailsStartup(t *testing.T) {
+	f := newAuthFixture(t, 0)
+	if err := os.WriteFile(f.cfg.API.CredentialsPath(), []byte(`{"username":"x"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := NewAuth(AuthOptions{Cfg: f.cfg}); err == nil {
+		t.Fatal("a garbled credentials file must stop startup, not silently reset to the default password")
+	}
+}
+
+func TestResetCredentialsRestoresDefault(t *testing.T) {
+	f := newAuthFixture(t, 0)
+	f.mustLogin()
+	if rec := f.do("PUT", "/api/auth/credentials", f.mustLogin(), map[string]string{
+		"current_password": DefaultAdminPassword, "username": "ops", "new_password": "s3cret-pass",
+	}); rec.Code != 200 {
+		t.Fatalf("change = %d", rec.Code)
+	}
+	if err := ResetCredentials(f.cfg); err != nil {
+		t.Fatal(err)
 	}
 	f.reload()
-	if f.auth.Source() != TokenSourceFile {
-		t.Fatalf("after restart source = %q, want file", f.auth.Source())
+	if !f.auth.IsDefaultPassword() || f.auth.Username() != DefaultAdminUser {
+		t.Fatalf("after reset: default=%v user=%q", f.auth.IsDefaultPassword(), f.auth.Username())
+	}
+	if _, rec := f.login(DefaultAdminUser, DefaultAdminPassword); rec.Code != 200 {
+		t.Fatalf("default login after reset = %d", rec.Code)
 	}
 }
 
-func TestTokenFileWinsOverYAML(t *testing.T) {
-	f := newAuthFixture(t, "  token: legacy-secret\n")
-	if err := os.WriteFile(f.cfg.API.TokenPath(), []byte(tokA+"\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	f.reload()
-	if f.auth.Source() != TokenSourceFile {
-		t.Fatalf("source = %q, want file", f.auth.Source())
-	}
-	if rec := f.do("GET", "/api/auth/check", "legacy-secret", nil); rec.Code != http.StatusUnauthorized {
-		t.Fatalf("yaml token must not work when the file is present: %d", rec.Code)
-	}
-}
+// The old lockout reasoning ("tokens are unguessable, throttling buys
+// nothing") does not hold for a password, so repeated failures from one
+// source are blocked and still raise exactly one alert per window.
+func TestRepeatedFailuresBlockAndAlertOnce(t *testing.T) {
+	f := newAuthFixture(t, 0)
 
-func TestMalformedTokenFileFailsStartup(t *testing.T) {
-	f := newAuthFixture(t, "")
-	if err := os.WriteFile(f.cfg.API.TokenPath(), []byte("not-a-token\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := NewAuth(AuthOptions{Cfg: f.cfg, Store: f.store}); err == nil {
-		t.Fatal("a garbled token file must stop startup, not silently enter setup")
-	}
-}
-
-func TestResetTokenReturnsToSetup(t *testing.T) {
-	f := newAuthFixture(t, "  token: legacy-secret\n")
-	if err := os.WriteFile(f.cfg.API.TokenPath(), []byte(tokA+"\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := ResetToken(f.cfg, f.store); err != nil {
-		t.Fatal(err)
-	}
-	f.reload()
-	if !f.auth.InSetup() {
-		t.Fatal("after reset the node must start in setup state")
-	}
-	onDisk, _ := os.ReadFile(f.yaml)
-	if strings.Contains(string(onDisk), "legacy-secret") {
-		t.Error("reset must clear the legacy yaml token")
-	}
-}
-
-func TestRepeatedFailuresAlertOncePerWindow(t *testing.T) {
-	f := newAuthFixture(t, "")
-	f.do("POST", "/api/auth/setup", "", map[string]string{"token": tokA, "setup_code": f.code()})
 	for i := 0; i < failAlertAt-1; i++ {
-		f.do("GET", "/api/auth/check", tokB, nil)
+		if rec := f.do("POST", "/api/auth/login", nil, map[string]string{"username": DefaultAdminUser, "password": "bad"}); rec.Code != http.StatusUnauthorized {
+			t.Fatalf("failure %d = %d", i+1, rec.Code)
+		}
 	}
 	if _, ok := f.auth.alerted["10.1.3.77"]; ok {
 		t.Fatal("alerted before the threshold")
 	}
-	f.do("GET", "/api/auth/check", tokB, nil)
+	f.do("POST", "/api/auth/login", nil, map[string]string{"username": DefaultAdminUser, "password": "bad"})
 	first, ok := f.auth.alerted["10.1.3.77"]
 	if !ok {
 		t.Fatal("no alert at the threshold")
 	}
-	f.do("GET", "/api/auth/check", tokB, nil)
+
+	// Keep failing until the block engages; the alert must not repeat.
+	for i := 0; i < loginBlockAt; i++ {
+		f.do("POST", "/api/auth/login", nil, map[string]string{"username": DefaultAdminUser, "password": "bad"})
+	}
+	rec := f.do("POST", "/api/auth/login", nil, map[string]string{"username": DefaultAdminUser, "password": DefaultAdminPassword})
+	if rec.Code != http.StatusTooManyRequests || errorOf(rec) != "too_many_attempts" {
+		t.Fatalf("blocked login = %d %q, want 429", rec.Code, rec.Body)
+	}
+	if rec.Header().Get("Retry-After") == "" {
+		t.Error("429 must carry Retry-After")
+	}
 	if f.auth.alerted["10.1.3.77"] != first {
 		t.Error("alert must fire once per window, not per failure")
 	}
+
+	// Once the window passes, the right password works again.
+	f.now = f.now.Add(failWindow + time.Minute)
+	if _, rec := f.login(DefaultAdminUser, DefaultAdminPassword); rec.Code != 200 {
+		t.Fatalf("login after the block window = %d %q", rec.Code, rec.Body)
+	}
 }
 
-func TestAuthBodyIsCapped(t *testing.T) {
-	f := newAuthFixture(t, "")
-	big := map[string]string{"token": tokA, "setup_code": strings.Repeat("A", authBodyLimit)}
-	if rec := f.do("POST", "/api/auth/setup", "", big); rec.Code != http.StatusBadRequest {
-		t.Fatalf("oversized body = %d, want 400", rec.Code)
+// Known-answer test for the hand-written PBKDF2: vectors generated with
+// Python's hashlib.pbkdf2_hmac (RFC 8018, HMAC-SHA256).
+func TestPBKDF2KnownAnswer(t *testing.T) {
+	cases := []struct {
+		iter int
+		want string
+	}{
+		{1, "120fb6cffcf8b32c43e7225256c4f837a86548c92ccc35480805987cb70be17b"},
+		{4096, "c5e478d59288c841aa530db6845c4c8d962893a001ce4e11a4963873aa98134a"},
 	}
-	if !f.auth.InSetup() {
-		t.Fatal("oversized body must not complete setup")
+	for _, c := range cases {
+		got := hex.EncodeToString(pbkdf2SHA256([]byte("password"), []byte("salt"), c.iter, 32))
+		if got != c.want {
+			t.Errorf("pbkdf2(iter=%d) = %s, want %s", c.iter, got, c.want)
+		}
+	}
+
+	// Round-trip through the stored record.
+	creds, err := newCredentials("turnout", "turnout", time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	salt, _ := base64.StdEncoding.DecodeString(creds.Salt)
+	if len(salt) < 8 {
+		t.Fatalf("salt = %d bytes", len(salt))
+	}
+	if !verifyPassword(creds, "turnout") {
+		t.Error("verifyPassword rejected the correct password")
+	}
+	if verifyPassword(creds, "Turnout") {
+		t.Error("verifyPassword accepted a different password")
 	}
 }

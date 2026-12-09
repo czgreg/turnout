@@ -390,9 +390,6 @@ export interface RuleSets {
  * Editing it fans out to /etc/turnout/env, nft.conf, turnout-nft.service and
  * the data plane, so a save is slow and briefly interrupts proxying.
  *
- * api_token_set is a boolean, never the token: the console needs to warn
- * when the control plane is unauthenticated, and must not receive the secret.
- *
  * api_tls describes the certificate the control plane presents (absent when
  * api.tls.enabled=false). It carries no fingerprint on purpose: the operator
  * must compare the browser's view against an out-of-band copy (make
@@ -410,24 +407,25 @@ export interface NodeNetwork {
   ingress_iface?: string;
   ingress_ip?: string;
   api_listen?: string;
-  api_token_set: boolean;
-  /** "file" = node-local token file (set by the console); "yaml" = legacy api.token. */
-  api_token_source?: 'file' | 'yaml';
   api_tls?: NodeAPITLS;
 }
 
 /* ── Auth state (GET /api/auth/state, unauthenticated) ───────────────────
  *
- * setup: the node has no token; every other /api/* answers 401
- * setup_required. setup_code_hint is the file on the node holding the
- * one-time code; lark_delivered says it was also sent to the ops group.
- * The code itself is never in this response.
+ * The control plane has exactly one mode now: username/password login with
+ * a server-side session cookie. The route remains for the console's boot
+ * probe and for old pages that cached this call.
  */
 export interface AuthState {
-  state: 'setup' | 'active';
-  setup_code_hint?: string;
-  lark_delivered?: boolean;
-  token_source?: 'file' | 'yaml';
+  state: 'active';
+  auth_mode: 'password';
+}
+
+/** GET /api/auth/login's body and GET /api/auth/me. */
+export interface AuthMe {
+  username: string;
+  /** True while the built-in turnout/turnout account is still in force. */
+  default_credentials: boolean;
 }
 
 /* ── Node signal (GET /api/node/signal) ──────────────────────────────────
@@ -591,6 +589,24 @@ export interface PoolsNodesView {
   vip: { node_pattern?: string; nodes: string[]; count: number };
   pools: PoolClassView[];
   other: PoolClassView;
+}
+
+/* ── VIP 分类 (GET / PUT /api/pools/vip) ─────────────────────────────────
+ *
+ * 纯分类，数据面不读它：改了不会重渲染 mihomo，只影响控制台怎么标注节点。
+ * 两个选择器是「或」的关系（正则 OR 名单）。
+ *
+ * unmatched 是名单里当前没有任何已加载节点匹配的项 —— 通常是改名后留下的
+ * 过期 tag，不检查就永远静默失效。
+ *
+ * dry_run=true 的 PUT 只回显匹配结果、不落盘，前端「预览」用它；正则语义
+ * 必须在服务端算（Go RE2 和 JS RegExp 并不等价）。
+ */
+export interface PoolVIPView {
+  node_pattern: string;
+  nodes: string[];
+  matched: string[];
+  unmatched: string[];
 }
 
 /* ── 每个 IP 的出口 (GET /api/pool/terminals) ───────────────────────────

@@ -168,6 +168,8 @@ code { padding: 1px 5px; border-radius: 4px; background: var(--color-fill-2); }
 .egress-node.is-active { border-color: rgb(var(--green-5)); box-shadow: 0 0 0 3px rgb(var(--green-1)); }
 .egress-node-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px; }
 .role { font-weight: 700; letter-spacing: .6px; font-size: 12px; color: rgb(var(--primary-6)); }
+/* VIP 节点标记：★ 比再放一个 Tag 轻，出口单元格一行里已有 P/S 和「已钉住」。 */
+.vip-mark { color: rgb(var(--gold-6)); font-size: 11px; line-height: 1; }
 .egress-node-name { display: flex; align-items: center; gap: 8px; font-size: 18px; font-weight: 600; }
 .egress-node-name .node-sub { margin-left: 0; font-weight: 400; }
 .metrics {
@@ -211,9 +213,10 @@ code { padding: 1px 5px; border-radius: 4px; background: var(--color-fill-2); }
 .login-hint { font-size: 13px; color: var(--color-text-3); line-height: 1.6; margin: 0 0 20px; }
 .login-err { margin-bottom: 16px; }
 
-/* token generator (setup page + rotate card). Arco puts className on the
- * <input> itself. 47 chars must fit the 440px login column un-truncated. */
-input.token-value { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; letter-spacing: -0.2px; }
+/* Boot probe: the full-screen spinner shown while the session cookie is
+ * being confirmed, so a reload never flashes the login card. */
+.booting { display: flex; align-items: center; justify-content: center; min-height: 100vh; }
+.cred-warn { cursor: pointer; }
 
 @media (max-width: 960px) {
   .login { grid-template-columns: 1fr; gap: 32px; padding: 32px 20px; }

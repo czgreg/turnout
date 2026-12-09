@@ -40,17 +40,14 @@ type xbFixture struct {
 	cfg  *config.Config
 	mgr  *xborder.Manager
 	h    http.Handler
+	cookie *http.Cookie
 }
 
 func newXBFixture(t *testing.T, extra string) *xbFixture {
 	t.Helper()
 	dir := t.TempDir()
-	tokPath := filepath.Join(dir, "api-token")
-	if err := os.WriteFile(tokPath, []byte(tokA+"\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
 	p := filepath.Join(dir, "gateway.yaml")
-	body := "api:\n  listen: \"127.0.0.1:18080\"\n  token_file: " + tokPath + "\n" + xbSubs + extra
+	body := "api:\n  listen: \"127.0.0.1:18080\"\n  credentials_file: " + filepath.Join(dir, "credentials.json") + "\n" + xbSubs + extra
 	if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -59,7 +56,7 @@ func newXBFixture(t *testing.T, extra string) *xbFixture {
 		t.Fatal(err)
 	}
 	store := configstore.New(p)
-	a, err := NewAuth(AuthOptions{Cfg: cfg, Store: store, Fingerprint: "AA:BB"})
+	a, err := NewAuth(AuthOptions{Cfg: cfg})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -76,13 +73,21 @@ func newXBFixture(t *testing.T, extra string) *xbFixture {
 	}
 	f := &xbFixture{t: t, yaml: p, cfg: cfg, mgr: mgr}
 	f.h = NewServer(Deps{Cfg: cfg, Store: store, Auth: a, XBorder: mgr}).srv.Handler
+	// Every guarded call needs a session now; log in through the real mux
+	// so the cookie is exactly what a browser would carry.
+	af := &authFixture{t: t, h: f.h}
+	cookie, rec := af.login(DefaultAdminUser, DefaultAdminPassword)
+	if rec.Code != http.StatusOK || cookie == nil {
+		t.Fatalf("login = %d %q", rec.Code, rec.Body)
+	}
+	f.cookie = cookie
 	return f
 }
 
 func (f *xbFixture) do(method string, body any) (int, XBorderLogView, string) {
 	f.t.Helper()
 	af := &authFixture{t: f.t, h: f.h}
-	rec := af.do(method, "/api/xborder-log", tokA, body)
+	rec := af.do(method, "/api/xborder-log", f.cookie, body)
 	var v XBorderLogView
 	if rec.Code == http.StatusOK {
 		if err := json.Unmarshal(rec.Body.Bytes(), &v); err != nil {
@@ -254,10 +259,10 @@ func waitConnected(t *testing.T, m *xborder.Manager, want bool) {
 func TestXBorderLogNeedsAuth(t *testing.T) {
 	f := newXBFixture(t, "")
 	af := &authFixture{t: t, h: f.h}
-	if rec := af.do("GET", "/api/xborder-log", "", nil); rec.Code != http.StatusUnauthorized {
+	if rec := af.do("GET", "/api/xborder-log", nil, nil); rec.Code != http.StatusUnauthorized {
 		t.Errorf("GET without token = %d", rec.Code)
 	}
-	if rec := af.do("PUT", "/api/xborder-log", "", map[string]any{"enabled": false}); rec.Code != http.StatusUnauthorized {
+	if rec := af.do("PUT", "/api/xborder-log", nil, map[string]any{"enabled": false}); rec.Code != http.StatusUnauthorized {
 		t.Errorf("PUT without token = %d", rec.Code)
 	}
 }
@@ -270,7 +275,7 @@ func TestXBorderLogStatusOmitsUnsetTimes(t *testing.T) {
 	af := &authFixture{t: t, h: f.h}
 	check := func(stage string, mustHave ...string) {
 		t.Helper()
-		rec := af.do("GET", "/api/xborder-log", tokA, nil)
+		rec := af.do("GET", "/api/xborder-log", f.cookie, nil)
 		if rec.Code != http.StatusOK {
 			t.Fatalf("%s: GET = %d", stage, rec.Code)
 		}

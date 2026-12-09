@@ -27,6 +27,7 @@
 #
 # Env:
 #   SAMPLE_SECONDS   counter sampling window (default 6)
+#   TURNOUT_USER / TURNOUT_PASSWORD  控制台账号（默认 turnout/turnout）
 #   API_PORT         control-plane port (default 18080)
 #   CLASH_PORT       mihomo external controller port (default 9090)
 #   EXPECT_SRC       a terminal IP you expect to see (optional; stages 3/4
@@ -41,28 +42,40 @@ EXPECT_SRC="${EXPECT_SRC:-}"
 # The control plane speaks HTTPS with a self-signed certificate (api.tls);
 # /etc/turnout/env names the scheme and the certificate file. Without the
 # env file (older install) fall back to plain http.
-API_SCHEME=http; API_CACERT=""; API_TOKEN_FILE=/var/lib/turnout/api-token
+API_SCHEME=http; API_CACERT=""
 if [ -f /etc/turnout/env ]; then
   API_SCHEME=$(. /etc/turnout/env 2>/dev/null; printf '%s' "${TURNOUT_API_SCHEME:-http}")
   API_CACERT=$(. /etc/turnout/env 2>/dev/null; printf '%s' "${TURNOUT_API_TLS_CERT:-}")
-  API_TOKEN_FILE=$(. /etc/turnout/env 2>/dev/null; printf '%s' "${TURNOUT_API_TOKEN_FILE:-/var/lib/turnout/api-token}")
 fi
-# Every /api/* needs the bearer; observe runs under sudo, so it reads the
-# node's token file. /healthz stays unauthenticated.
-API_TOKEN="${TURNOUT_TOKEN:-}"
-[ -z "$API_TOKEN" ] && [ -r "$API_TOKEN_FILE" ] && API_TOKEN=$(tr -d '[:space:]' < "$API_TOKEN_FILE")
+# /api/* takes a username/password login; the session cookie is kept in a
+# temp jar. TURNOUT_USER / TURNOUT_PASSWORD override the turnout/turnout
+# default. /healthz stays unauthenticated.
+API_USER="${TURNOUT_USER:-turnout}"
+API_PASSWORD="${TURNOUT_PASSWORD:-turnout}"
+API_JAR=$(mktemp)
+API_LOGGED_IN=0
 API="${API_SCHEME}://127.0.0.1:${API_PORT}"
 CLASH="http://127.0.0.1:${CLASH_PORT}"
-# api_curl — curl against $API trusting exactly the node's own certificate.
-api_curl() {
+_curl_tls() {
   local -a extra=()
   [ "$API_SCHEME" = "https" ] && [ -n "$API_CACERT" ] && extra+=(--cacert "$API_CACERT")
-  [ -n "$API_TOKEN" ] && extra+=(-H "Authorization: Bearer $API_TOKEN")
-  if [ "${#extra[@]}" -gt 0 ]; then
-    curl "${extra[@]}" "$@"
-  else
-    curl "$@"
-  fi
+  curl "${extra[@]}" "$@"
+}
+# api_login — log in once; returns non-zero without leaving a stale jar.
+api_login() {
+  [ "$API_LOGGED_IN" = 1 ] && return 0
+  local body code
+  body=$(USER="$API_USER" PASS="$API_PASSWORD" python3 -c \
+    'import json,os;print(json.dumps({"username":os.environ["USER"],"password":os.environ["PASS"]}))')
+  code=$(_curl_tls -s -o /dev/null -w '%{http_code}' -c "$API_JAR" \
+    -H 'Content-Type: application/json' --data "$body" "$API/api/auth/login" 2>/dev/null)
+  [ "$code" = 200 ] || return 1
+  API_LOGGED_IN=1
+}
+# api_curl — curl against $API with the session cookie.
+api_curl() {
+  api_login || true
+  _curl_tls -b "$API_JAR" "$@"
 }
 
 PASS=0; FAIL=0; IDLE=0

@@ -44,7 +44,7 @@ table inet turnout {
   #
   # The final accept makes 18080 reachable from every source by default.
   # That is only acceptable because the port speaks HTTPS (api.tls, on by
-  # default) and every /api/* request needs the bearer token; the firewall
+  # default) and every /api/* request needs a login session; the firewall
   # is not what protects the control plane. api.allow_from remains an
   # additive accept list, useful only when that default is narrowed later.
   # install.sh substitutes @API_ALLOW_RULES@ with an awk substring match

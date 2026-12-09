@@ -126,12 +126,19 @@ func (c *Config) validateTerminalPins() error {
 // Same fail-closed reasoning as node_exclude_pattern: a typo that compiles to
 // "matches nothing" is undetectable, but one that does not compile is not.
 func (c *Config) validateVIP() error {
-	if c.VIP.NodePattern != "" {
-		if _, err := regexp.Compile(c.VIP.NodePattern); err != nil {
+	return ValidateVIPConfig(c.VIP)
+}
+
+// ValidateVIPConfig is the same check for a candidate rule, so
+// PUT /api/pools/vip can reject a bad edit before it lands in gateway.yaml
+// (where it would become a load error for the next process start).
+func ValidateVIPConfig(v VIPConfig) error {
+	if v.NodePattern != "" {
+		if _, err := regexp.Compile(v.NodePattern); err != nil {
 			return fmt.Errorf("vip.node_pattern: invalid regexp: %w", err)
 		}
 	}
-	for i, n := range c.VIP.Nodes {
+	for i, n := range v.Nodes {
 		if strings.TrimSpace(n) == "" {
 			return fmt.Errorf("vip.nodes[%d]: empty entry", i)
 		}

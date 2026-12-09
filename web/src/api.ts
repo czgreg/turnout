@@ -9,11 +9,11 @@
  *     每个订阅最多两次 fetch（UA 回退探测），实测冷刷新 17–30s。确认
  *     文案必须说出这个时长 —— 操作者以为卡死而掐断连接，正是
  *     2026-09-24 那次配置落盘但 reload 没跑的起因。
- *  3. token 只放在这个模块的内存变量里。不进 web storage —— 这个页面
- *     可能开在共享的运维机上，而 token 能读到带凭据的订阅 URL。
- *  4. 没有"无 token"模式。节点没有 token 时处于 setup 状态，所有 /api/*
- *     返回 401 setup_required；GET /api/auth/state 告诉登录页该显示
- *     初始化流程还是登录框（internal/api/auth.go）。
+ *  3. 登录态是服务端会话 + HttpOnly cookie，不写 web storage。刷新页面
+ *     由浏览器自动带上 cookie，所以不用重新登录；退出登录会同时清掉
+ *     服务端会话和 cookie。
+ *  4. 所有 /api/* 都要求有效会话；未登录返回 401。GET /api/auth/state
+ *     只告诉登录页当前是账号密码模式（internal/api/auth.go）。
  *
  * Endpoint paths are written as single-quoted literals on purpose:
  * internal/api/ui_test.go extracts them and asserts each one is registered
@@ -21,6 +21,7 @@
  */
 import type {
   Active,
+  AuthMe,
   AuthState,
   AdBlockState,
   AdultBlockState,
@@ -32,6 +33,7 @@ import type {
   NotificationsStatus,
   Pools,
   PoolsNodesView,
+  PoolVIPView,
   RefreshInterval,
   RuleSets,
   Status,
@@ -46,16 +48,15 @@ import type {
 } from './types';
 
 let base = '';
-let token = '';
 
-export function connect(nextBase: string, nextToken: string) {
+/** Point the client at the node. The page is served by the same origin, so
+ * this stays empty in practice; it exists so tests and the mock can set it. */
+export function connect(nextBase: string) {
   base = nextBase.trim().replace(/\/+$/, '');
-  token = nextToken;
 }
 
 export function disconnect() {
   base = '';
-  token = '';
 }
 
 export function currentBase() {
@@ -70,9 +71,11 @@ export class ApiError extends Error {
 
 async function request<T>(path: string, opts: RequestInit = {}): Promise<T> {
   const headers: Record<string, string> = {};
-  if (token) headers.Authorization = 'Bearer ' + token;
   if (opts.body) headers['Content-Type'] = 'application/json';
 
+  // No Authorization header: authentication is the session cookie, which
+  // the browser attaches to same-origin fetches by itself (and which is
+  // what keeps the console logged in across a reload).
   const res = await fetch(base + path, { ...opts, headers });
   if (res.status === 401) {
     let code = '';
@@ -81,9 +84,11 @@ async function request<T>(path: string, opts: RequestInit = {}): Promise<T> {
     } catch {
       /* plain text */
     }
-    if (code === 'setup_required') throw new ApiError(401, '节点等待初始化 —— 刷新页面进入初始化流程');
-    if (code === 'invalid_setup_code') throw new ApiError(401, 'setup code 不对 —— 用 make setup-code 重新读取（每次重启都会换）');
-    throw new ApiError(401, '401 未授权 —— token 不正确');
+    if (code === 'invalid_credentials') throw new ApiError(401, '用户名或密码不对');
+    throw new ApiError(401, '登录已过期 —— 请重新登录');
+  }
+  if (res.status === 429) {
+    throw new ApiError(429, '尝试次数过多 —— 请稍后再试');
   }
   if (res.status === 204) return null as T;
 
@@ -127,9 +132,7 @@ export async function getHealthz(): Promise<{ httpStatus: number; body: Healthz 
  * returned together and the caller decides.
  */
 export async function getWatchdogStatus(): Promise<{ httpStatus: number; body: WatchdogStatus | null }> {
-  const headers: Record<string, string> = {};
-  if (token) headers.Authorization = 'Bearer ' + token;
-  const res = await fetch(base + '/api/watchdog/status', { headers });
+  const res = await fetch(base + '/api/watchdog/status');
   let body: WatchdogStatus | null = null;
   try {
     body = await res.json();
@@ -139,24 +142,33 @@ export async function getWatchdogStatus(): Promise<{ httpStatus: number; body: W
   return { httpStatus: res.status, body };
 }
 
-/* ── Token lifecycle (internal/api/auth.go) ─────────────────────────────── */
+/* ── Session auth (internal/api/auth.go) ────────────────────────────────── */
 
-/** Unauthenticated: which page to show, and where the setup code lives. */
+/** Unauthenticated: the console's login mode (always password now). */
 export const getAuthState = () => request<AuthState>('/api/auth/state');
 
-/** Login probe: 204 with the right token, 401 otherwise. */
+/** Boot probe: 204 while the session cookie is still good, 401 otherwise. */
 export const checkAuth = () => request<null>('/api/auth/check');
 
-/** First-time setup. Needs the one-time code from the node; no token yet. */
-export const setupAuth = (newToken: string, setupCode: string) =>
-  request<null>('/api/auth/setup', { method: 'POST', ...json({ token: newToken, setup_code: setupCode }) });
+/** Username + whether the default turnout/turnout password is still set. */
+export const getMe = () => request<AuthMe>('/api/auth/me');
 
-/** Replace the token. The old one stops working immediately — including in
- * this tab, so switch the in-memory token right after the server accepts. */
-export async function rotateToken(newToken: string) {
-  await request<null>('/api/auth/rotate', { method: 'POST', ...json({ token: newToken }) });
-  token = newToken;
-}
+/** Log in. The server answers with an HttpOnly session cookie; the browser
+ * stores it, which is what makes a reload keep the session. */
+export const login = (username: string, password: string) =>
+  request<AuthMe>('/api/auth/login', { method: 'POST', ...json({ username, password }) });
+
+/** Drop the session server-side and clear the cookie. */
+export const logout = () => request<null>('/api/auth/logout', { method: 'POST' });
+
+/** Change the admin username and/or password. Requires the current password
+ * even though the request already carries a session; the server also kills
+ * every other session and hands this tab a fresh one. */
+export const changeCredentials = (currentPassword: string, username: string, newPassword: string) =>
+  request<AuthMe>('/api/auth/credentials', {
+    method: 'PUT',
+    ...json({ current_password: currentPassword, username, new_password: newPassword }),
+  });
 
 export const getStatus = () => request<Status>('/api/status');
 export const getActive = () => request<Active>('/api/proxies/active');
@@ -167,6 +179,21 @@ export const getSubscriptions = () => request<Subscription[]>('/api/subscription
 export const getRefreshInterval = () => request<RefreshInterval>('/api/subscribe/refresh-interval');
 export const getTransitions = (limit = 100) =>
   request<Transitions>('/api/pool/transitions?limit=' + limit);
+/**
+ * POST /api/pool/rollback —— 撤销最近 N 条池变更，并把被撤下的节点隔离一段
+ * 时间（默认 1 小时），免得下一轮打分立刻把它们又选回来。只在 pool_mode=auto
+ * 下可用；manual 模式下后端返回 400。
+ */
+export const poolRollback = (steps = 1, quarantineSeconds = 3600) =>
+  request<{
+    steps_requested: number;
+    steps_applied: number;
+    reverted_transition_types?: string[];
+    new_pool: string[];
+    quarantined?: string[];
+    quarantine_until?: string;
+  }>('/api/pool/rollback', { method: 'POST', ...json({ steps, quarantine_seconds: quarantineSeconds }) });
+
 export const getTerminal = (ip: string) =>
   request<TerminalAssignment>('/api/pool/terminal?ip=' + encodeURIComponent(ip));
 
@@ -306,6 +333,14 @@ export const putXBorderLog = (patch: Partial<XBorderLogSettings>) =>
  * 调用方要先确认。
  */
 export const getPoolNodes = () => request<PoolsNodesView>('/api/pools/nodes');
+
+/**
+ * VIP 分类规则：只写 gateway.yaml 的 `vip:`，不触发 mihomo 重载。
+ * dry_run 只做服务端预览（正则匹配必须在 Go 侧算）。
+ */
+export const getPoolVIP = () => request<PoolVIPView>('/api/pools/vip');
+export const putPoolVIP = (body: { node_pattern?: string; nodes?: string[]; dry_run?: boolean }) =>
+  request<PoolVIPView>('/api/pools/vip', { method: 'PUT', ...json(body) });
 export const getPoolTerminals = () => request<TerminalExitsView>('/api/pool/terminals');
 export const putTerminalPin = (
   ip: string,

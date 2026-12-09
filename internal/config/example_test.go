@@ -31,13 +31,15 @@ func TestExampleConfigLoads(t *testing.T) {
 	}
 
 	// The example must ship the SAFE defaults: loopback-only API, and no
-	// plain-UDP node-resolver policy. An example that ships 0.0.0.0 with an
-	// empty token is how a node ends up with an open control plane.
+	// plain-UDP node-resolver policy. An example that ships 0.0.0.0 is how a
+	// node ends up with an open control plane.
 	if c.API.Listen != "127.0.0.1:18080" {
 		t.Errorf("api.listen = %q, want loopback default in the example", c.API.Listen)
 	}
-	if c.API.Token != "" {
-		t.Error("example must not ship a real token")
+	// The credentials file is created on first start at the default path, so
+	// the example leaves it unset rather than baking a node-specific path in.
+	if c.API.CredentialsFile != "" {
+		t.Errorf("example must leave api.credentials_file unset, got %q", c.API.CredentialsFile)
 	}
 	if len(c.API.AllowFrom) != 0 {
 		t.Errorf("example must ship an empty api.allow_from (loopback only), got %v", c.API.AllowFrom)

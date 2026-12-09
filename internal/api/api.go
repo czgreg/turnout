@@ -150,15 +150,16 @@ func NewServer(deps Deps) *Server {
 	s := &Server{deps: deps, egress: newEgressCache()}
 	mux.HandleFunc("GET /healthz", s.handleHealth)
 
-	// Token lifecycle (auth.go). state + setup are reachable without a
-	// token by necessity — they are how a node gets one; setup is gated by
-	// the one-time setup code instead.
+	// Console authentication (auth.go). state, login and logout must be
+	// reachable without a session: they are how a browser gets one.
 	if a := deps.Auth; a != nil {
 		mux.HandleFunc("GET /api/auth/state", a.handleState)
-		mux.HandleFunc("POST /api/auth/setup", a.handleSetup)
+		mux.HandleFunc("POST /api/auth/login", a.handleLogin)
+		mux.HandleFunc("POST /api/auth/logout", a.handleLogout)
 	}
-	mux.HandleFunc("POST /api/auth/rotate", s.auth(s.handleAuthRotate))
 	mux.HandleFunc("GET /api/auth/check", s.auth(s.handleAuthCheck))
+	mux.HandleFunc("GET /api/auth/me", s.auth(s.handleAuthMe))
+	mux.HandleFunc("PUT /api/auth/credentials", s.auth(s.handleAuthCredentials))
 	mux.HandleFunc("GET /api/watchdog/status", s.auth(s.handleWatchdogStatus))
 	mux.HandleFunc("GET /api/status", s.auth(s.handleStatus))
 	mux.HandleFunc("GET /api/nodes", s.auth(s.handleNodes))
@@ -175,6 +176,10 @@ func NewServer(deps Deps) *Server {
 	// Node inventory per class with VIP classification and health — the
 	// "what do we have" page. See poolnodes.go.
 	mux.HandleFunc("GET /api/pools/nodes", s.auth(s.handlePoolNodes))
+	// VIP classification itself: read + edit, persisted to gateway.yaml.
+	// Classification only — no re-render follows a write. See pools_vip.go.
+	mux.HandleFunc("GET /api/pools/vip", s.auth(s.handlePoolsVIPGet))
+	mux.HandleFunc("PUT /api/pools/vip", s.auth(s.handlePoolsVIPPut))
 
 	mux.HandleFunc("GET /api/whitelist", s.auth(s.handleWhitelistGet))
 	mux.HandleFunc("PUT /api/whitelist", s.auth(s.handleWhitelistPut))

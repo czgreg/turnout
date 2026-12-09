@@ -27,9 +27,9 @@
 # with the reason, never as PASS.
 #
 # Env:
-#   TURNOUT_TOKEN    API bearer token. Default: read from api.token_file
-#                    (/var/lib/turnout/api-token). Without either, the
-#                    authenticated checks report SKIP, not PASS.
+#   TURNOUT_USER / TURNOUT_PASSWORD
+#                    console account (default turnout/turnout). If the login
+#                    fails the authenticated checks report SKIP, not PASS.
 #   DIRECT_TARGET    a domestic URL expected to go DIRECT (default baidu.com)
 #   PROXY_TARGET     a whitelisted overseas URL expected to be PROXIED
 #                    (default https://api.anthropic.com/ — must be on YOUR
@@ -75,14 +75,27 @@ api_tls() {
   fi
 }
 
-# api GET → body; sets API_STATUS. Auth only when a token is provided.
+# api_login — log in once, keep the session cookie in /tmp/.verify_jar.
+api_login() {
+  [ "${API_LOGGED_IN:-0}" = 1 ] && return 0
+  local body
+  body=$(USER="${TURNOUT_USER:-turnout}" PASS="${TURNOUT_PASSWORD:-turnout}" python3 -c \
+    'import json,os;print(json.dumps({"username":os.environ["USER"],"password":os.environ["PASS"]}))')
+  # shellcheck disable=SC2046
+  local code
+  code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 8 $(api_tls) -c /tmp/.verify_jar \
+    -H 'Content-Type: application/json' --data "$body" "$(api_base)/api/auth/login" 2>/dev/null)
+  [ "$code" = 200 ] && API_LOGGED_IN=1
+  return 0
+}
+
+# api GET → body; sets API_STATUS. Without a session the request is a 401.
 api_get() {
   local path="$1"
-  local -a auth=()
-  [ -n "${TURNOUT_TOKEN:-}" ] && auth=(-H "Authorization: Bearer $TURNOUT_TOKEN")
+  api_login
   # shellcheck disable=SC2046
   API_STATUS=$(curl -s -o /tmp/.verify_body -w '%{http_code}' --max-time 8 $(api_tls) \
-    "${auth[@]}" "$(api_base)${path}" 2>/dev/null)
+    -b /tmp/.verify_jar "$(api_base)${path}" 2>/dev/null)
   cat /tmp/.verify_body 2>/dev/null
 }
 
@@ -149,11 +162,6 @@ if [ ! -f "$ENV_FILE" ]; then
 fi
 # shellcheck disable=SC1090
 source "$ENV_FILE"
-# Token: TURNOUT_TOKEN wins (legacy api.token nodes); otherwise the node's
-# own token file — this script runs as root, so it can read it.
-if [ -z "${TURNOUT_TOKEN:-}" ] && [ -r "${TURNOUT_API_TOKEN_FILE:-/var/lib/turnout/api-token}" ]; then
-  TURNOUT_TOKEN=$(tr -d '[:space:]' < "${TURNOUT_API_TOKEN_FILE:-/var/lib/turnout/api-token}")
-fi
 
 missing=0
 for v in TURNOUT_CLIENT_SUBNET TURNOUT_INGRESS_IFACE TURNOUT_INGRESS_IP TURNOUT_EGRESS_IFACE TURNOUT_RETURN_GATEWAY TURNOUT_TPROXY_PORT; do
@@ -339,13 +347,14 @@ else
   bad "/healthz 无响应（HTTP ${hz_status:-000}）"
 fi
 
-if [ -z "${TURNOUT_TOKEN:-}" ]; then
-  skip "watchdog 检查需要 token：节点还没初始化（setup），或 token 文件不可读"
+api_login
+if [ "${API_LOGGED_IN:-0}" != 1 ]; then
+  skip "watchdog 检查需要登录：TURNOUT_USER/TURNOUT_PASSWORD 不对（默认 turnout/turnout）"
 else
   api_get /api/watchdog/status >/dev/null
   wd_state=$(json_get state)
   if [ "$API_STATUS" = "401" ]; then
-    skip "watchdog：401 —— TURNOUT_TOKEN 不对"
+    skip "watchdog：401 —— 会话失效或账号密码不对"
   elif [ -z "$wd_state" ]; then
     skip "watchdog：端点无有效响应（HTTP ${API_STATUS:-000}）"
   else
@@ -426,8 +435,9 @@ fi
 
 head_ "6. 出口池与按终端分配"
 
-if [ -z "${TURNOUT_TOKEN:-}" ]; then
-  skip "池检查需要 TURNOUT_TOKEN"
+api_login
+if [ "${API_LOGGED_IN:-0}" != 1 ]; then
+  skip "池检查需要登录（TURNOUT_USER/TURNOUT_PASSWORD）"
 else
   api_get /api/nodes/health >/dev/null
   if [ "$API_STATUS" = "200" ]; then

@@ -8,6 +8,7 @@ import {
   Menu,
   Popover,
   Space,
+  Spin,
   Switch,
   Tag,
   Tooltip,
@@ -25,13 +26,15 @@ import {
   IconDown,
   IconSafe,
   IconSettings,
+  IconUser,
+  IconUserGroup,
   IconNotification,
   IconFile,
   IconApps,
-  IconUserGroup,
 } from '@arco-design/web-react/icon';
 import * as api from './api';
 import { ApiError } from './api';
+import type { AuthMe } from './types';
 import type { Snapshot } from './snapshot';
 import { emptySnapshot } from './snapshot';
 import { fmtClock, fmtTime } from './format';
@@ -48,6 +51,7 @@ import TransitionsPage from './pages/Transitions';
 import NetworkPage from './pages/Network';
 import NotificationsPage from './pages/Notifications';
 import XBorderLogPage from './pages/XBorderLog';
+import AccountPage from './pages/Account';
 
 const REFRESH_MS = 10000;
 
@@ -63,6 +67,7 @@ const VIEWS = [
   { key: 'notifications', title: '通知设置', desc: '飞书机器人与此前的推送记录', icon: <IconNotification /> },
   { key: 'xborder', title: '跨境访问日志', desc: '每条经海外节点的访问发一条记录到 syslog 服务器', icon: <IconFile /> },
   { key: 'transitions', title: '池变更审计', desc: '池成员变更历史与隔离名单', icon: <IconHistory /> },
+  { key: 'account', title: '账号安全', desc: '修改控制台登录用户名和密码', icon: <IconUser /> },
 ] as const;
 type View = (typeof VIEWS)[number]['key'];
 
@@ -75,6 +80,11 @@ const prefersDark = () => window.matchMedia?.('(prefers-color-scheme: dark)').ma
 
 export default function App() {
   const [connected, setConnected] = useState(false);
+  // booting: the first paint must not flash the login card while the
+  // session cookie probe is in flight — that flash is exactly what makes a
+  // reload feel like being logged out.
+  const [booting, setBooting] = useState(true);
+  const [me, setMe] = useState<AuthMe | null>(null);
   const [authError, setAuthError] = useState('');
   const [view, setView] = useState<View>(viewFromHash);
   const [snap, setSnap] = useState<Snapshot>(emptySnapshot);
@@ -95,6 +105,30 @@ export default function App() {
     const onHash = () => setView(viewFromHash());
     window.addEventListener('hashchange', onHash);
     return () => window.removeEventListener('hashchange', onHash);
+  }, []);
+
+  // Boot: ask the server whether the session cookie is still good. Until it
+  // answers we render a spinner, not the login card — otherwise every reload
+  // would flash the login form before the (usually still valid) session is
+  // confirmed, which is exactly the "refresh logs me out" symptom.
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      try {
+        await api.checkAuth();
+        const who = await api.getMe();
+        if (cancelled) return;
+        setMe(who);
+        setConnected(true);
+      } catch (e) {
+        if (!cancelled) setAuthError((e as ApiError).status === 401 ? '' : (e as Error).message);
+      } finally {
+        if (!cancelled) setBooting(false);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
   const loadAll = useCallback(async (manual: boolean) => {
@@ -130,9 +164,10 @@ export default function App() {
     setLoading(false);
 
     if ('status' in status && status.status === 401) {
-      // Token rotated under us — back to the login card.
+      // Session expired (12h TTL) or killed by a credential change elsewhere.
       setConnected(false);
-      setAuthError(status.err);
+      setMe(null);
+      setAuthError('登录已过期 —— 请重新登录');
       return;
     }
     setSnap({ healthz, status, active, pools, health, subs, interval, wl, ruleSets, trans, network, signal, watchdog, updatedAt: new Date() });
@@ -147,11 +182,24 @@ export default function App() {
   const onConnected = async () => {
     setAuthError('');
     setConnected(true);
+    try {
+      setMe(await api.getMe());
+    } catch {
+      /* non-fatal: only drives the "still the default password" tag */
+    }
     await loadAll(true);
   };
 
-  const onDisconnect = () => {
+  // Logout clears the server-side session and the cookie; awaiting it means
+  // a reload right afterwards cannot resurrect the session.
+  const onDisconnect = async () => {
+    try {
+      await api.logout();
+    } catch {
+      /* already gone: fall through and clear local state */
+    }
     api.disconnect();
+    setMe(null);
     setConnected(false);
     setSnap(emptySnapshot);
   };
@@ -159,6 +207,14 @@ export default function App() {
   const go = (key: string) => {
     location.hash = '#/' + key;
   };
+
+  if (booting) {
+    return (
+      <div className="login booting">
+        <Spin size={36} tip="正在恢复登录状态…" />
+      </div>
+    );
+  }
 
   if (!connected) {
     return <Login onConnected={onConnected} initialError={authError} dark={dark} onToggleTheme={() => setDark(!dark)} />;
@@ -217,6 +273,13 @@ export default function App() {
           </div>
           <Space size={14} className="header-actions">
             <HealthPill snap={snap} />
+            {me?.default_credentials && (
+              <Tooltip content="仍在使用默认密码 turnout —— 点此修改">
+                <Tag color="orange" className="cred-warn" onClick={() => go('account')}>
+                  默认密码
+                </Tag>
+              </Tooltip>
+            )}
             <Divider type="vertical" />
             <Tooltip content={`每 ${REFRESH_MS / 1000} 秒轮询一次全部接口`}>
               <span className="auto-refresh">
@@ -241,12 +304,23 @@ export default function App() {
             <Dropdown
               position="br"
               droplist={
-                <Menu onClickMenuItem={(k) => k === 'logout' && onDisconnect()}>
+                <Menu
+                  onClickMenuItem={(k) => {
+                    if (k === 'logout') void onDisconnect();
+                    if (k === 'account') go('account');
+                  }}
+                >
                   <Menu.Item key="node" disabled>
                     {api.currentBase() || location.origin}
                   </Menu.Item>
+                  <Menu.Item key="who" disabled>
+                    <IconUser /> {me?.username || '—'}
+                  </Menu.Item>
+                  <Menu.Item key="account">
+                    <IconSafe /> 账号安全
+                  </Menu.Item>
                   <Menu.Item key="logout">
-                    <IconPoweroff /> 断开连接
+                    <IconPoweroff /> 退出登录
                   </Menu.Item>
                 </Menu>
               }
@@ -268,10 +342,19 @@ export default function App() {
           {view === 'terminal' && <Terminal snap={snap} />}
           {view === 'exits' && <TerminalExits />}
           {view === 'poolnodes' && <PoolInventory />}
-          {view === 'transitions' && <TransitionsPage snap={snap} />}
+          {view === 'transitions' && <TransitionsPage snap={snap} reload={() => loadAll(true)} />}
           {view === 'network' && <NetworkPage snap={snap} reload={() => loadAll(true)} />}
           {view === 'notifications' && <NotificationsPage />}
           {view === 'xborder' && <XBorderLogPage />}
+          {view === 'account' && (
+            <AccountPage
+              me={me}
+              onChanged={(next) => {
+                setMe(next);
+                setAuthError('');
+              }}
+            />
+          )}
         </Layout.Content>
       </Layout>
     </Layout>

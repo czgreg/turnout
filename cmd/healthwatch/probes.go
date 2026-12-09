@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
 	"encoding/json"
@@ -41,14 +42,14 @@ func pinAPI(certFile string) error {
 // getJSON fetches path from base and decodes into out. It reports the HTTP
 // status and elapsed time; a non-2xx response still decodes (the gateway
 // uses 503 bodies for unhealthy states, and those bodies are the record).
-func getJSON(ctx context.Context, base, path string, out any, token string) (status int, ms int, err error) {
+//
+// Authentication is the client's cookie jar (set up in main), not a header:
+// the control plane now speaks username/password sessions.
+func getJSON(ctx context.Context, base, path string, out any) (status int, ms int, err error) {
 	start := time.Now()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+path, nil)
 	if err != nil {
 		return 0, 0, err
-	}
-	if token != "" {
-		req.Header.Set("Authorization", "Bearer "+token)
 	}
 	resp, err := httpClient.Do(req)
 	if err != nil {
@@ -61,6 +62,55 @@ func getJSON(ctx context.Context, base, path string, out any, token string) (sta
 		}
 	}
 	return resp.StatusCode, int(time.Since(start).Milliseconds()), nil
+}
+
+// apiLogin authenticates this process against the console and lets the
+// client's cookie jar store the session.
+func apiLogin(ctx context.Context, base, user, password string) error {
+	body, err := json.Marshal(map[string]string{"username": user, "password": password})
+	if err != nil {
+		return err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, base+"/api/auth/login", bytes.NewReader(body))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := httpClient.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("login: HTTP %d", resp.StatusCode)
+	}
+	return nil
+}
+
+// apiJSON fetches an /api/* path, logging in before the first call and once
+// more on a 401 (gateway restarted, or the password changed under us).
+func (s *sampler) apiJSON(ctx context.Context, path string, out any) (int, int, error) {
+	if !s.loggedIn {
+		if err := s.login(ctx); err != nil {
+			return 0, 0, err
+		}
+	}
+	code, ms, err := getJSON(ctx, s.api, path, out)
+	if code == http.StatusUnauthorized {
+		if lerr := s.login(ctx); lerr == nil {
+			code, ms, err = getJSON(ctx, s.api, path, out)
+		}
+	}
+	return code, ms, err
+}
+
+func (s *sampler) login(ctx context.Context) error {
+	if err := apiLogin(ctx, s.api, s.user, s.password); err != nil {
+		s.loggedIn = false
+		return err
+	}
+	s.loggedIn = true
+	return nil
 }
 
 // lookupThroughResolver resolves name via the gateway's own DNS listener.
@@ -135,7 +185,7 @@ func proxyDelay(ctx context.Context, clash, group, target string, timeout time.D
 		Delay   int    `json:"delay"`
 		Message string `json:"message"`
 	}
-	code, _, err := getJSON(ctx, clash, path, &resp, "")
+	code, _, err := getJSON(ctx, clash, path, &resp)
 	if err != nil {
 		return 0, err
 	}

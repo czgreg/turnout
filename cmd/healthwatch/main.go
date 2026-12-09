@@ -38,6 +38,7 @@ import (
 	"encoding/json"
 	"flag"
 	"log"
+	"net/http/cookiejar"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -47,6 +48,21 @@ import (
 
 	"github.com/turnout-gateway/turnout-gateway/internal/config"
 )
+
+// Defaults matching the console's built-in account. healthwatch reads the
+// password from --api-password / HEALTHWATCH_API_PASSWORD once the operator
+// changes it in 账号安全.
+const (
+	DefaultAPIUser     = "turnout"
+	DefaultAPIPassword = "turnout"
+)
+
+func envOr(key, fallback string) string {
+	if v := os.Getenv(key); v != "" {
+		return v
+	}
+	return fallback
+}
 
 func main() {
 	var (
@@ -58,8 +74,8 @@ func main() {
 		outDir    = flag.String("out", "/var/lib/turnout/health", "JSONL output directory")
 		retain    = flag.Duration("retain", 30*24*time.Hour, "delete JSONL files older than this")
 		probeIP   = flag.String("probe-ip", os.Getenv("HEALTHWATCH_PROBE_IP"), "terminal IP to sample the per-terminal assignment for (optional)")
-		apiToken  = flag.String("api-token", os.Getenv("HEALTHWATCH_API_TOKEN"), "bearer token for the control-plane API; overrides --api-token-file")
-		tokenFile = flag.String("api-token-file", "", "file holding the API token (default: api.token_file from gateway.yaml, else "+config.DefaultAPITokenFile+"); re-read every sample so a rotation needs no restart")
+		apiUser   = flag.String("api-user", envOr("HEALTHWATCH_API_USER", DefaultAPIUser), "control-plane admin username (console 账号安全 page)")
+		apiPass   = flag.String("api-password", envOr("HEALTHWATCH_API_PASSWORD", DefaultAPIPassword), "control-plane admin password; change it here (or HEALTHWATCH_API_PASSWORD) after changing it in the console")
 		summary   = flag.Bool("summary", false, "read recorded JSONL and print an aggregate report instead of sampling")
 		sumHours  = flag.Int("summary-hours", 24, "window for --summary")
 	)
@@ -83,19 +99,21 @@ func main() {
 			log.Fatalf("healthwatch: pin %s: %v", *apiCert, err)
 		}
 	}
-	if *tokenFile == "" {
-		*tokenFile = config.DefaultAPITokenFile
-		if cfg != nil {
-			*tokenFile = cfg.API.TokenPath()
-		}
+	// The control plane authenticates with a session cookie. An in-memory
+	// jar keeps it for the life of the process; apiJSON re-logs in once on
+	// a 401 (process restarted, password changed while this one kept
+	// running, session expired after a long pause).
+	jar, err := cookiejar.New(nil)
+	if err != nil {
+		log.Fatalf("healthwatch: cookie jar: %v", err)
 	}
+	httpClient.Jar = jar
 	s := &sampler{
-		tokenFile: *tokenFile,
 		api:       strings.TrimRight(*apiAddr, "/"),
 		clash:     strings.TrimRight(*clashAddr, "/"),
 		probeIP:   *probeIP,
-		token:     *apiToken,
-		cfgToken:  legacyToken(cfg),
+		user:      *apiUser,
+		password:  *apiPass,
 		cfgPath:   *cfgPath,
 		outDir:    *outDir,
 		preload:   probeDomains(cfg),
@@ -141,41 +159,24 @@ func main() {
 }
 
 // sampler holds the only state the process keeps between ticks: the journal
-// cursor (derived from the previous tick time), the last config mtime, and
-// the terminal IP to inspect.
+// cursor (derived from the previous tick time), the last config mtime, the
+// terminal IP to inspect, and the console session.
 type sampler struct {
-	// tokenFile is re-read before each sample when token (the flag / env
-	// override) is empty, so a token rotated in the console is picked up
-	// on the next tick. Legacy api.token in gateway.yaml is the fallback.
-	tokenFile string
-	cfgToken  string
-	api       string
-	clash     string
-	probeIP   string
-	token     string
-	cfgPath   string
-	outDir    string
-	preload   []string
-	dnsAddr   string
-	confPath  string
+	api      string
+	clash    string
+	probeIP  string
+	user     string
+	password string
+	loggedIn bool
+	cfgPath  string
+	outDir   string
+	preload  []string
+	dnsAddr  string
+	confPath string
 	startedAt time.Time
 
 	lastMtime   time.Time
 	domainIndex int
-}
-
-// currentToken returns the bearer to send: the explicit override, else the
-// token file, else the legacy yaml token.
-func (s *sampler) currentToken() string {
-	if s.token != "" {
-		return s.token
-	}
-	if data, err := os.ReadFile(s.tokenFile); err == nil {
-		if t := strings.TrimSpace(string(data)); t != "" {
-			return t
-		}
-	}
-	return s.cfgToken
 }
 
 func (s *sampler) sampleAndWrite(ctx context.Context, delta bool, window time.Duration) {
@@ -209,13 +210,6 @@ func loadGatewayConfig(path string) *config.Config {
 		return nil
 	}
 	return cfg
-}
-
-func legacyToken(cfg *config.Config) string {
-	if cfg == nil {
-		return ""
-	}
-	return cfg.API.Token
 }
 
 func dnsListenAddr(cfg *config.Config) string {
