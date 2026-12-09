@@ -154,6 +154,7 @@ function handler(): Connect.NextHandleFunction {
       return send(res, 200, data.poolVIP());
     }
     if (path === '/api/pool/terminals') return send(res, 200, data.poolTerminals(pins));
+    if (path === '/api/pool/terminals/active') return send(res, 200, data.activeTerminals(pins));
     if (path === '/api/nodes/health') return send(res, 200, data.nodesHealth());
     if (path === '/api/pool/transitions') return send(res, 200, data.transitions());
     if (path === '/api/pool/rollback' && method === 'POST') {

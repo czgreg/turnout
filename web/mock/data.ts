@@ -5,6 +5,8 @@
 import type {
   XBorderLogView,
   Active,
+  ActiveTerminalRow,
+  ActiveTerminalsView,
   AdBlockState,
   AdultBlockState,
   Healthz,
@@ -730,6 +732,81 @@ export function poolTerminals(pins: Record<string, MockPin> = {}): TerminalExits
     pools: ['ai-pool'],
     pins: pinRows,
     terminals: rows,
+  };
+}
+
+/**
+ * GET /api/pool/terminals/active 的 mock 视图：真实终端地址 + 出口。
+ *
+ * 不生成桶。真实节点上终端来自三处——已固定的地址、ARP 邻居表、mihomo
+ * 当前连接的来源；mock 用一组固定地址模拟这三种证据，好让页面在没有
+ * 「在线」终端时也能看到「在网」「已固定」两种状态。
+ */
+export function activeTerminals(pins: Record<string, MockPin> = {}): ActiveTerminalsView {
+  const live: { ip: string; connections: number }[] = [
+    { ip: '192.168.1.42', connections: 14 },
+    { ip: '192.168.1.43', connections: 3 },
+    { ip: '192.168.1.88', connections: 1 },
+  ];
+  const neighbours = ['192.168.1.42', '192.168.1.43', '192.168.1.57', '192.168.1.88', '192.168.1.61'];
+
+  const seen = new Map<string, { connections: number; neighbour: boolean }>();
+  const slot = (ip: string) => {
+    let e = seen.get(ip);
+    if (!e) {
+      e = { connections: 0, neighbour: false };
+      seen.set(ip, e);
+    }
+    return e;
+  };
+  Object.keys(pins).forEach(slot);
+  live.forEach((l) => (slot(l.ip).connections = l.connections));
+  neighbours.forEach((ip) => (slot(ip).neighbour = true));
+
+  const ips = [...seen.keys()].sort((a, b) => {
+    const v = (ip: string) => ip.split('.').reduce((n, o) => n * 256 + Number(o), 0);
+    return v(a) - v(b);
+  });
+
+  const terminals: ActiveTerminalRow[] = ips.map((ip) => {
+    const t = applyMockPins(terminal(ip), pins[ip]);
+    const e = seen.get(ip)!;
+    return {
+      ip,
+      connections: e.connections,
+      neighbour: e.neighbour,
+      default: {
+        primary: t.primary?.name,
+        secondary: t.secondary?.name,
+        group_name: t.group_name,
+        pinned: t.pinned,
+      },
+      pools: (t.pools || []).map((p) => ({
+        pool: p.pool,
+        primary: p.primary?.name,
+        secondary: p.secondary?.name,
+        group_name: p.group_name,
+        pinned: p.pinned,
+      })),
+    };
+  });
+
+  const pinRows: TerminalPin[] = [];
+  Object.entries(pins).forEach(([ip, p]) => {
+    if (p.default) pinRows.push({ ip, class: '', node: p.default, applied: true });
+    Object.entries(p.pools || {}).forEach(([cls, node]) => {
+      if (node) pinRows.push({ ip, class: cls, node, applied: true });
+    });
+  });
+
+  return {
+    subnet: SUBNET,
+    total: terminals.length,
+    pools: ['ai-pool'],
+    pins: pinRows,
+    live_read: true,
+    neighbour_read: true,
+    terminals,
   };
 }
 

@@ -23,8 +23,11 @@ import (
 //	GET /api/pools/nodes      which nodes exist, which class pool each belongs
 //	                          to, and which of those are VIP
 //	GET /api/pool/terminals   every routing unit in client_subnet → its AI and
-//	                          non-AI egress
-//	PUT /api/pool/terminal    pin one unit's egress per class, persisted
+//	                          non-AI egress (routing view; integration contract)
+//	GET /api/pool/terminals/active
+//	                          the same data keyed by REAL terminals for the
+//	                          console — see terminals_active.go
+//	PUT /api/pool/terminal    pin one address's egress per class, persisted
 //
 // Everything here reads the renderer's published state rather than
 // recomputing HRW: the console must show the config mihomo is actually

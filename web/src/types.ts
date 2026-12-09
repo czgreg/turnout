@@ -653,3 +653,31 @@ export interface TerminalExitsView {
   pins: TerminalPin[];
   terminals: TerminalExitRow[];
 }
+
+/**
+ * GET /api/pool/terminals/active：按「终端」而不是「路由单元」列出的出口。
+ * 只包含节点有证据的地址——运营方钉住的、ARP 邻居表里的、mihomo 当前连接
+ * 的来源——所以没有桶、也没有 0.0.x.x 这样的占位行。
+ */
+export interface ActiveTerminalRow {
+  ip: string;
+  default: TerminalExit;
+  pools?: TerminalPoolExit[];
+  /** 请求时该终端的活跃连接数；只被 pin 或只在 ARP 里出现时为 0。 */
+  connections: number;
+  /** ARP 邻居表里有已解析记录：在网段上，最近与节点通过信。 */
+  neighbour: boolean;
+}
+
+export interface ActiveTerminalsView {
+  subnet: string;
+  total: number;
+  pools: string[];
+  pins: TerminalPin[];
+  /** false = 读不到 mihomo /connections，note 里有原因。 */
+  live_read: boolean;
+  /** false = 没有 ARP 表（非 Linux 或容器里无 /proc）。 */
+  neighbour_read: boolean;
+  note?: string;
+  terminals: ActiveTerminalRow[];
+}

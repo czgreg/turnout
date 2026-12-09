@@ -686,6 +686,12 @@ func perTerminalUnits(cidr string) []ptUnit {
 	return out
 }
 
+// PerTerminalKey is the API-facing form of perTerminalKey: the key that
+// names a specific terminal's routing unit (the ip itself in host mode,
+// "s<suffix>" in bucket mode). /api/pool/terminals/active needs it to
+// compute a real terminal's egress without knowing about buckets.
+func PerTerminalKey(ip, cidr string) string { return perTerminalKey(ip, cidr) }
+
 // perTerminalKey maps one terminal ip to its unit key: the ip itself in
 // host mode, "s<suffix>" in suffix mode. "" if not computable. Callers
 // check subnet membership separately.

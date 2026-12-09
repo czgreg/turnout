@@ -17,16 +17,24 @@ import {
 import type { TableColumnProps } from '@arco-design/web-react';
 import { IconEdit, IconRefresh, IconSearch } from '@arco-design/web-react/icon';
 import * as api from '../api';
-import type { PoolNodeEntry, PoolsNodesView, TerminalExitRow, TerminalExitsView, TerminalPin } from '../types';
+import type {
+  ActiveTerminalRow,
+  ActiveTerminalsView,
+  PoolNodeEntry,
+  PoolsNodesView,
+  TerminalExit,
+  TerminalPin,
+} from '../types';
 
-// 每个 IP 的出口：查（默认类 + 各 AI 类）与改（钉住 primary）。
+// 终端出口页：一行一台终端，列出它当前走的出口节点。
 //
-// 列表是「路由单元」而不是「终端」：/24 一行一个地址；网段大到切 suffix
-// 桶时，一行是 1024 个地址的桶，ip 列显示的是桶的后缀形式，禁止编辑 ——
-// pin 是按地址的 /32 规则，桶没有唯一主人。
+// 数据来自 GET /api/pool/terminals/active —— 节点有证据的地址：运营方钉住
+// 的、ARP 邻居表里的、mihomo 当前连接的来源。路由单元（主机 / suffix 桶）
+// 是实现细节，这个页面不展示、也不需要操作者理解；桶只影响同一个地址落在
+// 哪个「单元」上，钉住仍是按地址的 /32 规则，不受影响。
 //
-// 编辑只钉 primary：secondary 仍由 HRW + 跨订阅选出，所以钉住的终端在
-// 节点故障时照样切换，不会因为一个 pin 变成单点。
+// 编辑只钉 primary：secondary 仍由 HRW + 跨订阅选出，所以钉住的终端在节点
+// 故障时照样切换，不会因为一个 pin 变成单点。
 
 const classLabel = (name: string) => (name ? name.replace(/-pool$/, '').toUpperCase() : '默认（非 AI）');
 
@@ -38,12 +46,13 @@ function pinOf(pins: TerminalPin[], ip: string, cls: string): TerminalPin | unde
 }
 
 export default function TerminalExits() {
-  const [view, setView] = useState<TerminalExitsView | null>(null);
+  const [view, setView] = useState<ActiveTerminalsView | null>(null);
   const [nodes, setNodes] = useState<PoolsNodesView | null>(null);
   const [loading, setLoading] = useState(false);
   const [err, setErr] = useState('');
   const [q, setQ] = useState('');
-  // 编辑的目标是一个具体地址，不是表格行：桶模式下表格里没有可编辑的行。
+  // 空闲终端（此刻没有连接、ARP 也已过期）不会出现在列表里，所以保留一个
+  // 按地址直接进入的入口。
   const [editing, setEditing] = useState<string | null>(null);
   const [editIp, setEditIp] = useState('');
 
@@ -51,7 +60,7 @@ export default function TerminalExits() {
     setLoading(true);
     setErr('');
     try {
-      const [exits, inv] = await Promise.all([api.getPoolTerminals(), api.getPoolNodes()]);
+      const [exits, inv] = await Promise.all([api.getActiveTerminals(), api.getPoolNodes()]);
       setView(exits);
       setNodes(inv);
     } catch (e) {
@@ -83,7 +92,6 @@ export default function TerminalExits() {
     return m;
   }, [nodes]);
 
-  // 打开任意地址的编辑框：桶模式下表格里全是桶，具体地址只能从这里进。
   const startEdit = () => {
     const v = editIp.trim();
     if (!IP_RE.test(v)) {
@@ -95,63 +103,63 @@ export default function TerminalExits() {
 
   const rows = useMemo(() => {
     const all = view?.terminals || [];
-    const needle = q.trim().toLowerCase();
-    if (!needle) return all;
-    return all.filter((r) => r.ip.includes(needle) || r.match.includes(needle));
+    const needle = q.trim();
+    return needle ? all.filter((r) => r.ip.includes(needle)) : all;
   }, [view, q]);
 
-  const columns: TableColumnProps<TerminalExitRow>[] = [
+  const columns: TableColumnProps<ActiveTerminalRow>[] = [
     {
-      title: '终端 / 桶',
+      title: '终端',
       dataIndex: 'ip',
       fixed: 'left',
-      width: 230,
-      render: (_, r) =>
-        r.bucket ? (
-          <Space size={6}>
-            <Tooltip
-              content={
-                `suffix 桶：${r.match} 匹配低 ${r.match.split('/')[1]} 位相同的全部 1024 个地址` +
-                '（例如 x.x.x.' + r.ip.split('.')[3] + ' 与 x.x.x.' + (Number(r.ip.split('.')[3]) + 256) + ' …）。' +
-                'pin 按单个地址生效，用上方「编辑 IP」'
-              }
-            >
-              <span className="mono">{r.match}</span>
-            </Tooltip>
-            <Tag size="small" color="orange">桶</Tag>
-          </Space>
-        ) : (
+      width: 250,
+      render: (_, r) => (
+        <Space size={6}>
           <span className="mono">{r.ip}</span>
-        ),
+          {r.connections > 0 ? (
+            <Tooltip content={`mihomo 当前有 ${r.connections} 条连接来自该终端`}>
+              <Tag size="small" color="green">
+                在线
+              </Tag>
+            </Tooltip>
+          ) : r.neighbour ? (
+            <Tooltip content="邻居表里有该终端，当前没有代理流量（可能只是空闲，也可能不在代理范围内）">
+              <Tag size="small">在网</Tag>
+            </Tooltip>
+          ) : (
+            <Tooltip content="该终端只出现在已固定的出口配置里，当前未观察到流量">
+              <Tag size="small" color="gold">
+                已固定
+              </Tag>
+            </Tooltip>
+          )}
+          {r.connections > 0 && <span className="dim small">{r.connections}</span>}
+        </Space>
+      ),
     },
     {
       title: '默认（非 AI）',
-      width: 260,
+      width: 280,
       render: (_, r) => <ExitCell exit={r.default} vip={vipSet} />,
     },
     ...(view?.pools || []).map((p) => ({
       title: classLabel(p),
       key: p,
-      width: 260,
-      render: (_: unknown, r: TerminalExitRow) => {
+      width: 280,
+      render: (_: unknown, r: ActiveTerminalRow) => {
         const e = (r.pools || []).find((x) => x.pool === p);
         return e ? <ExitCell exit={e} vip={vipSet} /> : <span className="dim">—</span>;
       },
     })),
     {
       title: '操作',
-      width: 110,
+      width: 100,
       fixed: 'right',
-      render: (_, r) =>
-        r.bucket ? (
-          <Tooltip content="桶代表 1024 个地址，没有唯一主人；要钉具体地址请用上方「编辑 IP」">
-            <span className="dim">—</span>
-          </Tooltip>
-        ) : (
-          <Button size="small" icon={<IconEdit />} onClick={() => setEditing(r.ip)}>
-            编辑
-          </Button>
-        ),
+      render: (_, r) => (
+        <Button size="small" icon={<IconEdit />} onClick={() => setEditing(r.ip)}>
+          编辑
+        </Button>
+      ),
     },
   ];
 
@@ -160,10 +168,11 @@ export default function TerminalExits() {
       <Card bordered={false} className="mb summary-card">
         <div className="summary">
           <div className="summary-item">
-            <span className="dim">网段 / 路由单元</span>
+            <span className="dim">网段 / 终端</span>
             <b>{view?.subnet || '未配置'}</b>
             <span className="dim small">
-              {view?.total ?? '—'} 个单元{view?.bucket_mode ? '（suffix 桶模式）' : '（按主机）'}
+              {view?.total ?? '—'} 台终端
+              {view && view.total === 0 ? '（节点当前没有观察到终端）' : ''}
             </span>
           </div>
           <div className="summary-item">
@@ -177,7 +186,7 @@ export default function TerminalExits() {
             <span className="dim small">
               {view && view.pins.some((p) => !p.applied)
                 ? '有 pin 的节点当前不在节点列表里（未生效）'
-                : '未生效的 pin 仍保留在 gateway.yaml'}
+                : '钉住的终端总会列出，即使当前空闲'}
             </span>
           </div>
           <div className="summary-item">
@@ -194,7 +203,7 @@ export default function TerminalExits() {
             </Button>
           </div>
           <div className="summary-item">
-            <span className="dim">编辑某个 IP 的出口</span>
+            <span className="dim">查/改任意终端</span>
             <Space size={6}>
               <Input
                 allowClear
@@ -209,12 +218,17 @@ export default function TerminalExits() {
                 编辑
               </Button>
             </Space>
-            <span className="dim small">可钉在同一桶内的任意地址</span>
+            <span className="dim small">列表里没有的地址也可以直接钉</span>
           </div>
         </div>
       </Card>
 
       {err && <Alert type="error" content={err} className="mb" />}
+
+      {view && !view.live_read && (
+        <Alert type="warning" className="mb" content={view.note || '读不到 mihomo 的当前连接，列表可能不完整。'} />
+      )}
+
       {view && view.pins.some((p) => !p.applied) && (
         <Alert
           type="warning"
@@ -232,7 +246,7 @@ export default function TerminalExits() {
       {!view && !err && <Spin className="page-spin" />}
 
       {view && (
-        <Card bordered={false} title="每个 IP 的出口">
+        <Card bordered={false} title="终端出口">
           <Table
             rowKey="ip"
             columns={columns}
@@ -240,7 +254,15 @@ export default function TerminalExits() {
             pagination={rows.length > 50 ? { pageSize: 50, sizeCanChange: true } : false}
             scroll={{ x: 900 }}
             border={{ wrapper: false, cell: false }}
-            noDataElement={<Empty description="没有匹配的地址" />}
+            noDataElement={
+              <Empty
+                description={
+                  q.trim()
+                    ? '没有匹配的终端'
+                    : '当前没有观察到终端：这台上网设备近期没有流量经过节点，也没有被固定出口'
+                }
+              />
+            }
           />
         </Card>
       )}
@@ -262,7 +284,7 @@ export default function TerminalExits() {
   );
 }
 
-function ExitCell({ exit, vip }: { exit: TerminalExitRow['default']; vip: Set<string> }) {
+function ExitCell({ exit, vip }: { exit: TerminalExit; vip: Set<string> }) {
   if (!exit.primary) return <span className="dim">无渲染成员</span>;
   return (
     <div className="exit-cell">
@@ -274,7 +296,11 @@ function ExitCell({ exit, vip }: { exit: TerminalExitRow['default']; vip: Set<st
           </Tooltip>
         )}
         <span className="mono ellipsis">{exit.primary}</span>
-        {exit.pinned ? <Tag size="small" color="gold">已钉住</Tag> : null}
+        {exit.pinned ? (
+          <Tag size="small" color="gold">
+            已钉住
+          </Tag>
+        ) : null}
       </div>
       <div className="exit-line dim">
         <span className="role small">S</span>

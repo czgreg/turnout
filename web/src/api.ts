@@ -21,6 +21,7 @@
  */
 import type {
   Active,
+  ActiveTerminalsView,
   AuthMe,
   AuthState,
   AdBlockState,
@@ -342,6 +343,8 @@ export const getPoolVIP = () => request<PoolVIPView>('/api/pools/vip');
 export const putPoolVIP = (body: { node_pattern?: string; nodes?: string[]; dry_run?: boolean }) =>
   request<PoolVIPView>('/api/pools/vip', { method: 'PUT', ...json(body) });
 export const getPoolTerminals = () => request<TerminalExitsView>('/api/pool/terminals');
+/** 终端视角：真实地址 + 出口，不暴露路由单元/桶。 */
+export const getActiveTerminals = () => request<ActiveTerminalsView>('/api/pool/terminals/active');
 export const putTerminalPin = (
   ip: string,
   body: { default?: string; pools?: Record<string, string> },

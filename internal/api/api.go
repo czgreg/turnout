@@ -227,6 +227,10 @@ func NewServer(deps Deps) *Server {
 	// Whole-subnet enumeration (every routing unit + its AI / non-AI egress)
 	// and the per-IP pin write path. See poolnodes.go.
 	mux.HandleFunc("GET /api/pool/terminals", s.auth(s.handlePoolTerminals))
+	// Same data, terminal-shaped: real addresses the node has evidence about
+	// (pins + ARP neighbours + live connection sources), each with its egress.
+	// No routing units/buckets reach the console. See terminals_active.go.
+	mux.HandleFunc("GET /api/pool/terminals/active", s.auth(s.handlePoolTerminalsActive))
 	mux.HandleFunc("PUT /api/pool/terminal", s.auth(s.handlePoolTerminalPut))
 	mux.HandleFunc("GET /api/pool/transitions", s.auth(s.handlePoolTransitions))
 	mux.HandleFunc("POST /api/pool/rollback", s.auth(s.handlePoolRollback))
