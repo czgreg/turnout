@@ -142,6 +142,7 @@ curl -s -b cookiejar https://<node-ip>:18080/api/status --cacert /var/lib/turnou
 | PUT | `/api/node/signal` | 修改探活地址 / `auto_failover`（重启控制面） | ✓ |
 | GET | `/api/pool/terminal?ip=X` | 查询某 terminal IP 的出口节点 + 健康 | ✓ |
 | GET | `/api/pool/terminals` | 枚举每个路由单元（IP 或 suffix 桶）的 AI / 非 AI 出口 + 当前 pin | ✓ |
+| GET | `/api/pool/terminals/active` | 终端视角：节点观察到的真实终端地址 + AI / 非 AI 出口（无桶） | ✓ |
 | PUT | `/api/pool/terminal?ip=X` | 钉住某 IP 各类的 primary 出口，写回 gateway.yaml 并热重载 | ✓ |
 | GET | `/api/pool/transitions?limit=N` | 池组成变更审计日志 + 当前隔离名单 | ✓ |
 | POST | `/api/pool/rollback` | 回滚最近 N 次池变更 + 隔离被回滚节点 | ✓ |
@@ -1091,6 +1092,57 @@ curl -b cookiejar "https://<node-ip>:18080/api/pool/terminals"
 
 ---
 
+## GET /api/pool/terminals/active
+
+按**终端**而不是**路由单元**列出的出口：一行一个真实地址，附默认（非 AI）类与每个
+`per_terminal: true` 分类池的出口。控制台「终端出口」页用这个端点；`/api/pool/terminals`
+继续按路由单元枚举，供需要「地址 → 规则」映射的外部平台使用。
+
+```json
+{
+  "subnet": "10.1.2.0/24",
+  "total": 3,
+  "pools": ["ai-pool"],
+  "pins": [
+    {"ip": "10.1.2.42", "class": "", "node": "hutao/香港_BGP_A", "applied": true}
+  ],
+  "live_read": true,
+  "neighbour_read": true,
+  "terminals": [
+    {
+      "ip": "10.1.2.42",
+      "connections": 14,
+      "neighbour": true,
+      "default": {"primary": "hutao/香港_BGP_A", "secondary": "momo/🇭🇰香港06_WD", "group_name": "fb-pin-…", "pinned": "hutao/香港_BGP_A"},
+      "pools": [
+        {"pool": "ai-pool", "primary": "hutao/美国_BGP_E", "secondary": "momo/🇺🇸美国07_WD", "group_name": "fb-ai-pool-p-…"}
+      ]
+    }
+  ]
+}
+```
+
+终端来自三处证据，取并集：
+
+- `terminal_pins:` 里声明过的地址——运营方钉住的终端总是列出，即使当前空闲。
+- 内核邻居表（Linux `/proc/net/arp`）里 `client_subnet` 内的已解析记录（`neighbour: true`）：
+  在网段上、最近与节点通过信，不论流量是否走代理。
+- mihomo `/connections` 的来源地址（`connections` 为活跃连接数）。
+
+字段：
+
+- `live_read` — false 表示读不到 mihomo `/connections`（`note` 给原因），列表退化为
+  邻居 + pin，不是错误。
+- `neighbour_read` — false 表示没有邻居表（非 Linux、容器内无 `/proc`），同样不是错误。
+- `terminals[].default` / `terminals[].pools[]` — 各分类的 `primary` / `secondary` /
+  `group_name` / `pinned`，与 `GET /api/pool/terminal` 的对应字段同义。
+
+`client_subnet` 超过 1024 个主机时内部按 suffix 桶分配，但该端点只回真实地址，
+不暴露桶：同一个桶内的不同终端仍可能拿到同一组出口，这是分配机制的结果，不是
+接口契约。钉住按地址生效（渲染为 `/32` 规则，先于桶规则匹配）。
+
+---
+
 ## PUT /api/pool/terminal?ip=X
 
 钉住某个 IP 在指定分类下的 primary 出口，写回 `gateway.yaml`（`terminal_pins:`）并热重载
@@ -1433,6 +1485,16 @@ curl -s $BASE/api/whitelist \
 ---
 
 ## 接入变更日志（前端 / 控制平台）
+
+### 2026-12-09（终端视角的出口列表）
+
+**新增（非 breaking）**：
+
+- `GET /api/pool/terminals/active`：按真实终端地址（pin ∪ ARP 邻居 ∪ mihomo 当前连接
+  来源）列出各分类出口，不返回路由单元 / suffix 桶。`live_read` / `neighbour_read`
+  说明两地数据源是否读到，缺一路时仍返回其余结果。
+- 控制台「每 IP 出口」页改为「终端出口」：只展示终端与其出口节点，不再出现桶行；
+  钉住某个地址仍用页内的「查/改任意终端」。`/api/pool/terminals` 的契约不变。
 
 ### 2026-12-08（VIP 分类可读可改）
 
