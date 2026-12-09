@@ -121,8 +121,6 @@ sleep 6
 # first two stdin lines, not on a command line, so they never show up in ps.
 probe_api() {
   { printf '%s\n%s\n' "${TURNOUT_USER:-turnout}" "${TURNOUT_PASSWORD:-turnout}"; cat <<'REMOTE'
-read -r TUSER
-read -r TPASS
 body=$(USER="$TUSER" PASS="$TPASS" python3 -c 'import json,os;print(json.dumps({"username":os.environ["USER"],"password":os.environ["PASS"]}))' 2>/dev/null) || exit 0
 jar=$(mktemp)
 args=(-s --max-time 6)
@@ -144,7 +142,7 @@ fi
 curl "${args[@]}" "${tls[@]}" -b "$jar" "$base/api/proxies/active" 2>/dev/null
 rm -f "$jar"
 REMOTE
-  } | $SSH "sudo -n bash -s" 2>/dev/null || true
+  } | $SSH "sudo -n bash -c 'read -r TUSER; read -r TPASS; export TUSER TPASS; exec bash -s'" 2>/dev/null || true
 }
 RESP=""
 for i in 1 2 3; do
