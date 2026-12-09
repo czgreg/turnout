@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"testing"
+	"time"
 
 	"github.com/turnout-gateway/turnout-gateway/internal/config"
 )
@@ -158,5 +159,97 @@ func TestHandlePoolTerminalsActive_ConnectionsUnreachable(t *testing.T) {
 	// The pinned terminal still answers, which is the point of not failing.
 	if got.Total != 1 || got.Terminals[0].IP != "10.1.2.42" {
 		t.Errorf("terminals = %+v, want the pinned 10.1.2.42", got.Terminals)
+	}
+}
+
+func TestTerminalSeen_RecordAndExpire(t *testing.T) {
+	base := time.Date(2026, 12, 9, 10, 0, 0, 0, time.UTC)
+	now := base
+	s := newTerminalSeen(10 * time.Minute)
+	s.now = func() time.Time { return now }
+
+	s.record([]string{"10.1.2.42", "10.1.2.43"}, base)
+	if got := s.snapshot(); len(got) != 2 {
+		t.Fatalf("after record: %v, want 2 entries", got)
+	}
+
+	// A later record of another terminal prunes the expired ones.
+	now = base.Add(11 * time.Minute)
+	s.record([]string{"10.1.2.44"}, now)
+	got := s.snapshot()
+	if len(got) != 1 || !got["10.1.2.44"].Equal(now) {
+		t.Fatalf("after expiry: %v, want only 10.1.2.44", got)
+	}
+
+	// snapshot must not resurrect expired entries on its own.
+	now = now.Add(11 * time.Minute)
+	if got := s.snapshot(); len(got) != 0 {
+		t.Fatalf("snapshot after window: %v, want empty", got)
+	}
+}
+
+func TestTerminalSeen_RecordKeepsLatest(t *testing.T) {
+	base := time.Date(2026, 12, 9, 10, 0, 0, 0, time.UTC)
+	s := newTerminalSeen(time.Hour)
+	s.now = func() time.Time { return base.Add(5 * time.Minute) }
+	s.record([]string{"10.1.2.42"}, base.Add(9*time.Minute)) // future-ish record is still kept
+	s.record([]string{"10.1.2.42"}, base)                    // older record must not move it back
+	if got := s.snapshot()["10.1.2.42"]; !got.Equal(base.Add(9 * time.Minute)) {
+		t.Errorf("last seen = %v, want the newer timestamp", got)
+	}
+}
+
+func TestHandlePoolTerminalsActive_RecentlySeen(t *testing.T) {
+	s, _, _ := poolTestServer(t)
+	clash := fakeClashConnections(t, []string{})
+	s.deps.Cfg.DataPlane.ClashAPI = config.ClashAPIConfig{ExternalController: clash.Listener.Addr().String()}
+
+	oldPath := neighbourTablePath
+	neighbourTablePath = filepath.Join(t.TempDir(), "absent")
+	defer func() { neighbourTablePath = oldPath }()
+
+	// Seen 10 minutes ago, not connected now: this is the terminal the page
+	// used to lose the moment its last tab closed.
+	seenAt := time.Now().Add(-10 * time.Minute).Truncate(time.Second)
+	s.seenTerminals.record([]string{"10.1.2.77"}, seenAt)
+
+	rec := httptest.NewRecorder()
+	s.handlePoolTerminalsActive(rec, httptest.NewRequest(http.MethodGet, "/api/pool/terminals/active", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, body = %s", rec.Code, rec.Body.String())
+	}
+	var got activeTerminalsView
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if got.SeenWindowSeconds != int(terminalSeenWindow/time.Second) {
+		t.Errorf("seen_window_seconds = %d", got.SeenWindowSeconds)
+	}
+	if len(got.Terminals) != 1 {
+		t.Fatalf("terminals = %+v, want the recently seen 10.1.2.77", got.Terminals)
+	}
+	r := got.Terminals[0]
+	if r.IP != "10.1.2.77" || r.Connections != 0 || r.Neighbour {
+		t.Errorf("row = %+v, want an idle recently-seen terminal", r)
+	}
+	if r.LastSeen != seenAt.UTC().Format(time.RFC3339) {
+		t.Errorf("last_seen = %q, want %q", r.LastSeen, seenAt.UTC().Format(time.RFC3339))
+	}
+	if r.Default.Primary == "" {
+		t.Error("a recently seen terminal must still report its egress")
+	}
+
+	// The window is enforced: an entry older than it is not listed.
+	s.seenTerminals.record([]string{"10.1.2.78"}, time.Now().Add(-terminalSeenWindow-time.Minute))
+	rec = httptest.NewRecorder()
+	s.handlePoolTerminalsActive(rec, httptest.NewRequest(http.MethodGet, "/api/pool/terminals/active", nil))
+	got = activeTerminalsView{}
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	for _, r := range got.Terminals {
+		if r.IP == "10.1.2.78" {
+			t.Errorf("expired terminal %s is still listed", r.IP)
+		}
 	}
 }

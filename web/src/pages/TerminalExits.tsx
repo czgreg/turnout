@@ -40,6 +40,18 @@ const classLabel = (name: string) => (name ? name.replace(/-pool$/, '').toUpperC
 
 const IP_RE = /^\d{1,3}(\.\d{1,3}){3}$/;
 
+/** 把 last_seen 变成「3 分钟前」；解析失败就原样返回，不猜。 */
+function ago(iso?: string): string {
+  if (!iso) return '—';
+  const t = Date.parse(iso);
+  if (Number.isNaN(t)) return iso;
+  const d = Date.now() - t;
+  if (d < 60_000) return '刚刚';
+  if (d < 3_600_000) return `${Math.floor(d / 60_000)} 分钟前`;
+  if (d < 86_400_000) return `${Math.floor(d / 3_600_000)} 小时前`;
+  return `${Math.floor(d / 86_400_000)} 天前`;
+}
+
 /** 一行里某类的当前 pin（没有则 undefined）。 */
 function pinOf(pins: TerminalPin[], ip: string, cls: string): TerminalPin | undefined {
   return pins.find((p) => p.ip === ip && p.class === cls);
@@ -122,6 +134,12 @@ export default function TerminalExits() {
                 在线
               </Tag>
             </Tooltip>
+          ) : r.last_seen ? (
+            <Tooltip content={`最近一次观察到该终端的流量是 ${ago(r.last_seen)}，当前没有连接`}>
+              <Tag size="small" color="arcoblue">
+                最近
+              </Tag>
+            </Tooltip>
           ) : r.neighbour ? (
             <Tooltip content="邻居表里有该终端，当前没有代理流量（可能只是空闲，也可能不在代理范围内）">
               <Tag size="small">在网</Tag>
@@ -133,6 +151,7 @@ export default function TerminalExits() {
               </Tag>
             </Tooltip>
           )}
+          {r.connections === 0 && r.last_seen && <span className="dim small">{ago(r.last_seen)}</span>}
           {r.connections > 0 && <span className="dim small">{r.connections}</span>}
         </Space>
       ),
@@ -172,6 +191,9 @@ export default function TerminalExits() {
             <b>{view?.subnet || '未配置'}</b>
             <span className="dim small">
               {view?.total ?? '—'} 台终端
+              {view && view.seen_window_seconds > 0
+                ? `（含最近 ${Math.round(view.seen_window_seconds / 60)} 分钟内出现过的）`
+                : ''}
               {view && view.total === 0 ? '（节点当前没有观察到终端）' : ''}
             </span>
           </div>

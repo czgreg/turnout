@@ -226,6 +226,9 @@ func poolTestServer(t *testing.T) (*Server, *poolFakeRenderer, *dataplane.Contro
 		Controller: dataplane.NewController(config.ClashAPIConfig{ExternalController: clash.Listener.Addr().String()}),
 		Store:      configstore.New(filepath.Join(t.TempDir(), "gateway.yaml")),
 	}}
+	// NewServer always seeds this; a directly constructed test server must too,
+	// or the "recently seen" path silently no-ops.
+	s.seenTerminals = newTerminalSeen(terminalSeenWindow)
 	return s, rend, s.deps.Controller
 }
 

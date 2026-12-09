@@ -749,8 +749,10 @@ export function activeTerminals(pins: Record<string, MockPin> = {}): ActiveTermi
     { ip: '192.168.1.88', connections: 1 },
   ];
   const neighbours = ['192.168.1.42', '192.168.1.43', '192.168.1.57', '192.168.1.88', '192.168.1.61'];
+  // 最近出现、此刻没有连接：真实节点由 30 分钟窗口的采样器提供。
+  const recent: { ip: string; minutesAgo: number }[] = [{ ip: '192.168.1.77', minutesAgo: 12 }];
 
-  const seen = new Map<string, { connections: number; neighbour: boolean }>();
+  const seen = new Map<string, { connections: number; neighbour: boolean; last?: string }>();
   const slot = (ip: string) => {
     let e = seen.get(ip);
     if (!e) {
@@ -760,8 +762,12 @@ export function activeTerminals(pins: Record<string, MockPin> = {}): ActiveTermi
     return e;
   };
   Object.keys(pins).forEach(slot);
-  live.forEach((l) => (slot(l.ip).connections = l.connections));
+  live.forEach((l) => {
+    slot(l.ip).connections = l.connections;
+    slot(l.ip).last = iso(0);
+  });
   neighbours.forEach((ip) => (slot(ip).neighbour = true));
+  recent.forEach((r) => (slot(r.ip).last = iso(r.minutesAgo * MIN)));
 
   const ips = [...seen.keys()].sort((a, b) => {
     const v = (ip: string) => ip.split('.').reduce((n, o) => n * 256 + Number(o), 0);
@@ -775,6 +781,7 @@ export function activeTerminals(pins: Record<string, MockPin> = {}): ActiveTermi
       ip,
       connections: e.connections,
       neighbour: e.neighbour,
+      last_seen: e.last,
       default: {
         primary: t.primary?.name,
         secondary: t.secondary?.name,
@@ -806,6 +813,7 @@ export function activeTerminals(pins: Record<string, MockPin> = {}): ActiveTermi
     pins: pinRows,
     live_read: true,
     neighbour_read: true,
+    seen_window_seconds: 1800,
     terminals,
   };
 }

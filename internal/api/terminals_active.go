@@ -34,6 +34,11 @@ import (
 //	            that traffic was proxied.
 //	connections source IPs of mihomo's live connections — terminals the gateway
 //	            is proxying right now, with their active flow count.
+//	recent      terminals seen proxying within terminalSeenWindow, kept by a
+//	            control-plane sampler. This is what keeps an idle laptop in the
+//	            list instead of vanishing the moment it closes its last tab.
+//	            Point-in-time /connections alone answers "who is online", not
+//	            "which terminals does this node serve" — see terminal_seen.go.
 //
 // Buckets still exist underneath (above 1024 hosts a terminal's key is its
 // suffix), and a real address still gets the bucket's assignment. That is an
@@ -50,22 +55,29 @@ type activeTerminalRow struct {
 	// Neighbour is true when the host has a resolved ARP entry: it is on the
 	// segment and spoke to this node recently.
 	Neighbour bool `json:"neighbour"`
+	// LastSeen is when the gateway last observed traffic from this terminal
+	// (RFC3339, UTC). Set for live rows too, so "idle" is a comparison against
+	// Connections rather than a missing field.
+	LastSeen string `json:"last_seen,omitempty"`
 }
 
 type activeTerminalsView struct {
-	Subnet  string            `json:"subnet"`
-	Total   int               `json:"total"`
-	Pools   []string          `json:"pools"`
-	Pins    []terminalPinView `json:"pins"`
+	Subnet string            `json:"subnet"`
+	Total  int               `json:"total"`
+	Pools  []string          `json:"pools"`
+	Pins   []terminalPinView `json:"pins"`
 	// LiveRead is false when mihomo /connections could not be read; Note then
 	// says why. The list still answers — from pins and neighbours — rather
 	// than failing the page.
 	LiveRead bool `json:"live_read"`
 	// NeighbourRead is false when the ARP table is unavailable (non-Linux, or
 	// /proc not mounted in a container). Not an error by itself.
-	NeighbourRead bool                `json:"neighbour_read"`
-	Note          string              `json:"note,omitempty"`
-	Terminals     []activeTerminalRow `json:"terminals"`
+	NeighbourRead bool `json:"neighbour_read"`
+	// SeenWindowSeconds is how long a terminal stays listed after its last
+	// observed traffic. 0 would mean the recently-seen source is off.
+	SeenWindowSeconds int                 `json:"seen_window_seconds"`
+	Note              string              `json:"note,omitempty"`
+	Terminals         []activeTerminalRow `json:"terminals"`
 }
 
 func (s *Server) handlePoolTerminalsActive(w http.ResponseWriter, r *http.Request) {
@@ -89,6 +101,7 @@ func (s *Server) handlePoolTerminalsActive(w http.ResponseWriter, r *http.Reques
 	type evidence struct {
 		connections int
 		neighbour   bool
+		seen        time.Time
 	}
 	seen := make(map[string]*evidence)
 	// add returns the evidence for ip, creating the row's slot on first sight.
@@ -102,10 +115,11 @@ func (s *Server) handlePoolTerminalsActive(w http.ResponseWriter, r *http.Reques
 	}
 
 	resp := activeTerminalsView{
-		Subnet:    subnet,
-		Pools:     make([]string, 0, len(classPools)),
-		Pins:      s.pinViews(present),
-		Terminals: []activeTerminalRow{},
+		Subnet:            subnet,
+		Pools:             make([]string, 0, len(classPools)),
+		Pins:              s.pinViews(present),
+		SeenWindowSeconds: int(terminalSeenWindow / time.Second),
+		Terminals:         []activeTerminalRow{},
 	}
 	for _, p := range classPools {
 		resp.Pools = append(resp.Pools, p.Name)
@@ -126,11 +140,17 @@ func (s *Server) handlePoolTerminalsActive(w http.ResponseWriter, r *http.Reques
 		resp.Note = "读取 mihomo /connections 失败：" + err.Error() + "；下面只列出 ARP 邻居与已固定的终端。"
 	} else {
 		resp.LiveRead = true
+		now := time.Now()
+		in := ips[:0]
 		for _, ip := range ips {
 			if inSubnet(ip, subnet) {
 				add(ip).connections++
+				in = append(in, ip)
 			}
 		}
+		// A page load is itself an observation: seed the window now rather
+		// than waiting for the sampler's next tick.
+		s.seenTerminals.record(in, now)
 	}
 
 	if ips, err := readNeighbourIPs(neighbourTablePath, subnet); err != nil {
@@ -141,6 +161,12 @@ func (s *Server) handlePoolTerminalsActive(w http.ResponseWriter, r *http.Reques
 		resp.NeighbourRead = true
 		for _, ip := range ips {
 			add(ip).neighbour = true
+		}
+	}
+
+	for ip, at := range s.seenTerminals.snapshot() {
+		if inSubnet(ip, subnet) {
+			add(ip).seen = at
 		}
 	}
 
@@ -155,7 +181,14 @@ func (s *Server) handlePoolTerminalsActive(w http.ResponseWriter, r *http.Reques
 		// derived here, and the pin (a /32 rule) applies by IP either way.
 		key := mihomo.PerTerminalKey(ip, subnet)
 		e := seen[ip]
+		last := e.seen
+		if e.connections > 0 {
+			last = time.Now()
+		}
 		row := activeTerminalRow{IP: ip, Connections: e.connections, Neighbour: e.neighbour}
+		if !last.IsZero() {
+			row.LastSeen = last.UTC().Format(time.RFC3339)
+		}
 
 		def := s.deps.Renderer.AssignmentForKey(mihomo.BackupClassDefault, key, ip, outbounds)
 		row.Default = s.exitView(mihomo.BackupClassDefault, mihomo.DefaultGroupPrefix(), ip, ip, def)

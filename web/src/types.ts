@@ -667,6 +667,11 @@ export interface ActiveTerminalRow {
   connections: number;
   /** ARP 邻居表里有已解析记录：在网段上，最近与节点通过信。 */
   neighbour: boolean;
+  /**
+   * 最近一次观察到该终端流量的时间（RFC3339）。节点按窗口保留，所以
+   * 「当前没连接」的终端也能出现在列表里；与 connections=0 一起看。
+   */
+  last_seen?: string;
 }
 
 export interface ActiveTerminalsView {
@@ -678,6 +683,8 @@ export interface ActiveTerminalsView {
   live_read: boolean;
   /** false = 没有 ARP 表（非 Linux 或容器里无 /proc）。 */
   neighbour_read: boolean;
+  /** 终端最后一次被观察后仍保留在列表里的秒数（0 = 未启用）。 */
+  seen_window_seconds: number;
   note?: string;
   terminals: ActiveTerminalRow[];
 }
