@@ -1108,11 +1108,13 @@ curl -b cookiejar "https://<node-ip>:18080/api/pool/terminals"
   ],
   "live_read": true,
   "neighbour_read": true,
+  "seen_window_seconds": 1800,
   "terminals": [
     {
       "ip": "10.1.2.42",
       "connections": 14,
       "neighbour": true,
+      "last_seen": "2026-12-09T07:12:31Z",
       "default": {"primary": "hutao/香港_BGP_A", "secondary": "momo/🇭🇰香港06_WD", "group_name": "fb-pin-…", "pinned": "hutao/香港_BGP_A"},
       "pools": [
         {"pool": "ai-pool", "primary": "hutao/美国_BGP_E", "secondary": "momo/🇺🇸美国07_WD", "group_name": "fb-ai-pool-p-…"}
@@ -1128,12 +1130,18 @@ curl -b cookiejar "https://<node-ip>:18080/api/pool/terminals"
 - 内核邻居表（Linux `/proc/net/arp`）里 `client_subnet` 内的已解析记录（`neighbour: true`）：
   在网段上、最近与节点通过信，不论流量是否走代理。
 - mihomo `/connections` 的来源地址（`connections` 为活跃连接数）。
+- 最近出现过的来源地址：控制面每 20 秒采样一次 `/connections`，把来源地址保留
+  `seen_window_seconds`（默认 1800 秒）。这让「刚关掉最后一个标签页」的终端仍留在
+  列表里，而不是随连接一起消失。缓存只在内存里，重启后按新流量重建。
 
 字段：
 
 - `live_read` — false 表示读不到 mihomo `/connections`（`note` 给原因），列表退化为
   邻居 + pin，不是错误。
 - `neighbour_read` — false 表示没有邻居表（非 Linux、容器内无 `/proc`），同样不是错误。
+- `seen_window_seconds` — 最近出现证据的保留窗口；0 表示未启用。
+- `terminals[].last_seen` — 最近一次观察到该终端流量的时间（RFC3339，UTC）。在线行
+  也带这个字段（约等于请求时刻），便于区分「在线」与「最近」。
 - `terminals[].default` / `terminals[].pools[]` — 各分类的 `primary` / `secondary` /
   `group_name` / `pinned`，与 `GET /api/pool/terminal` 的对应字段同义。
 
@@ -1495,6 +1503,8 @@ curl -s $BASE/api/whitelist \
   说明两地数据源是否读到，缺一路时仍返回其余结果。
 - 控制台「每 IP 出口」页改为「终端出口」：只展示终端与其出口节点，不再出现桶行；
   钉住某个地址仍用页内的「查/改任意终端」。`/api/pool/terminals` 的契约不变。
+- 终端来源增加「最近出现」：每 20 秒采样 `/connections`，来源地址保留 30 分钟，响应
+  增加 `seen_window_seconds` 与 `terminals[].last_seen`。空闲终端因此仍会列出。
 
 ### 2026-12-08（VIP 分类可读可改）
 

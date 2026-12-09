@@ -138,6 +138,11 @@ type Server struct {
 	srv    *http.Server
 	egress *egressCache
 
+	// seenTerminals remembers source addresses observed proxying recently, so
+	// the terminal list does not only show flows open at this instant. Fed by
+	// sampleTerminals (terminals_active.go / terminal_seen.go).
+	seenTerminals *terminalSeen
+
 	// refreshMu guards refreshing, the single-flight flag for
 	// POST /api/subscribe/refresh. See handleRefresh for why a second
 	// concurrent refresh became reachable at all.
@@ -147,7 +152,7 @@ type Server struct {
 
 func NewServer(deps Deps) *Server {
 	mux := http.NewServeMux()
-	s := &Server{deps: deps, egress: newEgressCache()}
+	s := &Server{deps: deps, egress: newEgressCache(), seenTerminals: newTerminalSeen(terminalSeenWindow)}
 	mux.HandleFunc("GET /healthz", s.handleHealth)
 
 	// Console authentication (auth.go). state, login and logout must be
@@ -260,6 +265,7 @@ func NewServer(deps Deps) *Server {
 }
 
 func (s *Server) ListenAndServe(ctx context.Context) error {
+	go s.sampleTerminals(ctx, terminalSampleInterval)
 	if s.deps.TLS != nil {
 		return serveTLS(ctx, s.srv, s.srv.Addr, s.deps.TLS.TLSConfig())
 	}
