@@ -359,6 +359,10 @@ export default function WhitelistPage({
       const p = suffixProblem(s);
       if (p) out.push(`domain_suffix「${s}」：${p}`);
     });
+    draft.direct_suffix.forEach((s) => {
+      const p = suffixProblem(s);
+      if (p) out.push(`direct_suffix「${s}」：${p}`);
+    });
     draft.ip_cidr.forEach((s) => {
       const p = cidrProblem(s);
       if (p) out.push(`ip_cidr「${s}」：${p}`);
@@ -404,6 +408,7 @@ export default function WhitelistPage({
       diffList('geosites', base?.geosites || [], draft.geosites),
       diffList('geoips', base?.geoips || [], draft.geoips),
       diffList('domain_suffix', base?.domain_suffix || [], draft.domain_suffix),
+      diffList('direct_suffix', base?.direct_suffix || [], draft.direct_suffix),
       diffList('ip_cidr', base?.ip_cidr || [], draft.ip_cidr),
       diffList('fake_ip_skip', base?.fake_ip_skip || [], draft.fake_ip_skip),
     ].filter((d): d is NonNullable<typeof d> => d !== null);
@@ -701,6 +706,27 @@ export default function WhitelistPage({
       <Card
         bordered={false}
         className="mb"
+        title="强制直连（direct_suffix）"
+        extra={<span className="dim">先于所有代理白名单和分类池</span>}
+      >
+        <div className="wl-field">
+          <InputTag
+            value={draft.direct_suffix}
+            onChange={(v) => patch({ direct_suffix: dedupe(((v as string[]) || []).map((s) => s.trim())) })}
+            placeholder="输入直连域名后缀后回车，例如 tencentcloudapi.com"
+            allowClear
+            saveOnBlur
+          />
+          <div className="dim small">
+            只改路由，不改 DNS。命中这里的域名不会走机场，即使同时命中代理 geosite；
+            不要加入仍应走机场的域名。需要固定国内 DoH 的后缀同时加入 fake_ip_skip。
+          </div>
+        </div>
+      </Card>
+
+      <Card
+        bordered={false}
+        className="mb"
         title="内网域名（fake_ip_skip）"
         extra={<span className="dim">这些后缀走国内 DoH 解析</span>}
       >
@@ -769,6 +795,7 @@ const cloneWl = (w: Whitelist): Whitelist => ({
   geosites: [...(w.geosites || [])],
   geoips: [...(w.geoips || [])],
   domain_suffix: [...(w.domain_suffix || [])],
+  direct_suffix: [...(w.direct_suffix || [])],
   ip_cidr: [...(w.ip_cidr || [])],
   fake_ip_skip: [...(w.fake_ip_skip || [])],
 });
@@ -778,6 +805,7 @@ const sameWl = (a: Whitelist, b: Whitelist) =>
   a.geosites.join('\n') === b.geosites.join('\n') &&
   a.geoips.join('\n') === b.geoips.join('\n') &&
   a.domain_suffix.join('\n') === b.domain_suffix.join('\n') &&
+  a.direct_suffix.join('\n') === b.direct_suffix.join('\n') &&
   a.ip_cidr.join('\n') === b.ip_cidr.join('\n') &&
   a.fake_ip_skip.join('\n') === b.fake_ip_skip.join('\n');
 

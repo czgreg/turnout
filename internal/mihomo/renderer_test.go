@@ -248,6 +248,47 @@ func TestRenderer_WhitelistMode(t *testing.T) {
 	}
 }
 
+func TestRenderer_DirectSuffixPrecedesProxyWhitelist(t *testing.T) {
+	r := newTestRenderer(t)
+	r.cfg.Route.Mode = "whitelist"
+	r.cfg.Route.AdBlock = true
+	r.cfg.Route.Whitelist = config.WhitelistConfig{
+		Geosites:     config.StringList{"geosite-google"},
+		DomainSuffix: []string{"tencentcloudapi.com"},
+		DirectSuffix: []string{"tencentcloudapi.com", "amazonaws.com"},
+	}
+
+	rules, _ := r.buildRules(sampleOutbounds())
+	indices := map[string]int{}
+	for i, rule := range rules {
+		indices[rule] = i
+	}
+	direct, ok := indices["DOMAIN-SUFFIX,tencentcloudapi.com,DIRECT"]
+	if !ok {
+		t.Fatalf("missing direct rule: %v", rules)
+	}
+	for _, rule := range []string{
+		"DOMAIN-SUFFIX,tencentcloudapi.com,out",
+		"RULE-SET,geosite-google,out",
+		"RULE-SET," + rsGeositeCN + ",DIRECT",
+		"RULE-SET," + rsAdsAll + ",REJECT",
+	} {
+		i, ok := indices[rule]
+		if !ok {
+			t.Fatalf("missing comparison rule %q: %v", rule, rules)
+		}
+		if direct >= i {
+			t.Errorf("direct rule at %d must precede %q at %d", direct, rule, i)
+		}
+	}
+	if _, ok := indices["DOMAIN-SUFFIX,amazonaws.com,DIRECT"]; !ok {
+		t.Error("second direct suffix was not rendered")
+	}
+	if _, ok := indices["DOMAIN-SUFFIX,google.com,DIRECT"]; ok {
+		t.Error("an unrelated Google domain must not be forced DIRECT")
+	}
+}
+
 func TestRenderer_VlessRealityRoundtrip(t *testing.T) {
 	// Critical: tls.utls.fingerprint must round-trip back to client-fingerprint
 	// in the emitted Clash proxy entry. This is the production bug we fixed
@@ -892,6 +933,7 @@ func TestRenderer_DNSWhitelistSplit(t *testing.T) {
 		Geosites:     config.StringList{"geosite-google", "geosite-openai"},
 		Geoips:       config.StringList{"geoip-telegram"},
 		DomainSuffix: []string{"claude.ai", "corp.example.com"},
+		DirectSuffix: []string{"cloud.tencent.com"},
 	})
 
 	body, err := r.Write(sampleOutbounds())
@@ -924,6 +966,9 @@ func TestRenderer_DNSWhitelistSplit(t *testing.T) {
 	}
 	if _, has := pol["rule-set:geoip-telegram"]; has {
 		t.Error("geoip rule-sets must not appear in nameserver-policy")
+	}
+	if _, has := pol["+.cloud.tencent.com"]; has {
+		t.Error("direct_suffix alone must not change DNS policy")
 	}
 }
 
@@ -1476,4 +1521,3 @@ func TestRules_ClassPoolDomainSuffixPrecedesAdBlock(t *testing.T) {
 		})
 	}
 }
-

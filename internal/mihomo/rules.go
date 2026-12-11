@@ -269,6 +269,13 @@ func (r *Renderer) buildRules(outbounds []subscribe.Outbound) ([]string, map[str
 		"IP-CIDR,224.0.0.0/4,DIRECT,no-resolve",
 	)
 
+	// Explicit DIRECT suffixes win over every proxied rule below, including
+	// class-pool domain_suffix and broad geosite/geoip whitelist entries.
+	// Keep DNS policy separate: fake_ip_skip steers resolution, not routing.
+	for _, d := range r.cfg.Route.Whitelist.DirectSuffix {
+		rules = append(rules, "DOMAIN-SUFFIX,"+d+",DIRECT")
+	}
+
 	// Pre-resolve class pool dispatch once so explicit domain_suffix rules can
 	// precede ad/adult blocklists while pool rule_sets / rule_lists stay below
 	// blocklists and CN-direct.

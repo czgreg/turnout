@@ -262,6 +262,7 @@ function handler(): Connect.NextHandleFunction {
           // Server-side normalization, visible here so the UI's "saved value
           // wins over the draft" behaviour can be exercised in mock mode.
           domain_suffix: (b.domain_suffix || []).map((s: string) => s.toLowerCase()),
+          direct_suffix: b.direct_suffix === undefined ? wl.direct_suffix : b.direct_suffix.map((s: string) => s.toLowerCase()),
           ip_cidr: (b.ip_cidr || []).map((s: string) => (s.includes('/') ? s : s + '/32')),
           fake_ip_skip: (b.fake_ip_skip || []).map((s: string) => (s.startsWith('+.') ? s : '+.' + s)),
         };

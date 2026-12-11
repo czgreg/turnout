@@ -351,6 +351,8 @@ export interface Whitelist {
   geoips: string[];
   /** Bare domain suffixes, e.g. "claude.ai". */
   domain_suffix: string[];
+  /** Bare domain suffixes forced DIRECT ahead of every proxied rule. */
+  direct_suffix: string[];
   /** CIDR or bare IPs; bare IPs are normalized to /32 or /128 server-side. */
   ip_cidr: string[];
   /** Intranet suffixes resolved via CN DoH, e.g. "+.corp.example.com". */

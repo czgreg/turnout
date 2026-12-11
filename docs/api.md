@@ -497,6 +497,7 @@ override 不 sticky：NodeScorer 只管 default-pool 成员，不回写 selector
   "geosites": ["geosite-google", "geosite-openai"],
   "geoips": ["geoip-telegram"],
   "domain_suffix": ["ipinfo.io"],
+  "direct_suffix": ["tencentcloudapi.com"],
   "ip_cidr": ["149.154.0.0/16"],
   "fake_ip_skip": ["+.corp.example.com"]
 }
@@ -507,6 +508,8 @@ override 不 sticky：NodeScorer 只管 default-pool 成员，不回写 selector
 ## PUT /api/whitelist
 
 整体替换（PUT 语义，不是 PATCH）。body 同 GET 结构。
+
+`direct_suffix`：裸域名后缀，强制 `DIRECT`，规则先于分类池、广告/成人规则、CN 规则集及代理白名单。它只改路由，不改 DNS；不要列入仍应走机场的域名。需要显式走国内 DoH 的后缀同时加入 `fake_ip_skip`。旧客户端省略 `direct_suffix` 时服务端保留现有列表；显式传 `[]` 才会清空。
 
 `fake_ip_skip` 写法：`corp.example.com` / `.corp.example.com` / `+.corp.example.com` 均可，统一规范化为 `+.` 前缀。列出的内网域名后缀会走国内 DoH 解析。
 
