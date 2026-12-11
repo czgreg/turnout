@@ -16,7 +16,10 @@ import (
 //
 // Domain side:
 //   - Geosites: rule-set tags (must start with "geosite-", must exist on disk).
-//   - DomainSuffix: bare-domain literals.
+//   - DomainSuffix: bare-domain literals routed through an airport.
+//   - DirectSuffix: bare-domain literals forced DIRECT ahead of every
+//     proxied rule, including a matching whitelist geosite. DNS is separate:
+//     FakeIPSkip decides whether a suffix explicitly uses CN DoH.
 //
 // IP side (added so apps that skip DNS still get whitelisted — see Telegram):
 //   - Geoips: rule-set tags (must start with "geoip-", must exist on disk).
@@ -35,6 +38,7 @@ type whitelistDTO struct {
 	Geosites     []string `json:"geosites"`
 	Geoips       []string `json:"geoips"`
 	DomainSuffix []string `json:"domain_suffix"`
+	DirectSuffix []string `json:"direct_suffix"`
 	IPCIDR       []string `json:"ip_cidr"`
 	FakeIPSkip   []string `json:"fake_ip_skip"`
 }
@@ -98,22 +102,21 @@ func (s *Server) handleWhitelistPut(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	suffixes := make([]string, 0, len(dto.DomainSuffix))
-	seenS := map[string]bool{}
-	for _, sx := range dto.DomainSuffix {
-		sx = strings.TrimSpace(strings.ToLower(sx))
-		if sx == "" {
-			continue
-		}
-		if err := validateDomainSuffix(sx); err != nil {
-			http.Error(w, fmt.Sprintf("invalid domain_suffix %q: %s", sx, err), http.StatusBadRequest)
+	suffixes, err := normalizeDomainSuffixes(dto.DomainSuffix, "domain_suffix")
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	// An omitted field comes from a pre-direct_suffix client: preserve the
+	// server's list rather than letting an older console erase it. An explicit
+	// [] still clears it, in keeping with whole-document PUT semantics.
+	directSuffixes := append([]string{}, s.deps.Cfg.DataPlane.Route.Whitelist.DirectSuffix...)
+	if dto.DirectSuffix != nil {
+		directSuffixes, err = normalizeDomainSuffixes(dto.DirectSuffix, "direct_suffix")
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
-		if seenS[sx] {
-			continue
-		}
-		seenS[sx] = true
-		suffixes = append(suffixes, sx)
 	}
 
 	cidrs, err := normalizeCIDRs(dto.IPCIDR)
@@ -171,6 +174,7 @@ func (s *Server) handleWhitelistPut(w http.ResponseWriter, r *http.Request) {
 		c.DataPlane.Route.Whitelist.Geosites = geosites
 		c.DataPlane.Route.Whitelist.Geoips = geoips
 		c.DataPlane.Route.Whitelist.DomainSuffix = suffixes
+		c.DataPlane.Route.Whitelist.DirectSuffix = directSuffixes
 		c.DataPlane.Route.Whitelist.IPCIDR = cidrs
 		c.DataPlane.Route.Whitelist.FakeIPSkip = fakeSkip
 		// Sync fake_ip_skip to the DNS config layer so the renderer
@@ -290,6 +294,26 @@ func (s *Server) rerenderAndReload(ctx context.Context) error {
 		return fmt.Errorf("render: %w", err)
 	}
 	return s.deps.Controller.Reload(ctx, s.deps.Renderer.Path())
+}
+
+func normalizeDomainSuffixes(raw []string, field string) ([]string, error) {
+	out := make([]string, 0, len(raw))
+	seen := map[string]bool{}
+	for _, sx := range raw {
+		sx = strings.TrimSpace(strings.ToLower(sx))
+		if sx == "" {
+			continue
+		}
+		if err := validateDomainSuffix(sx); err != nil {
+			return nil, fmt.Errorf("invalid %s %q: %s", field, sx, err)
+		}
+		if seen[sx] {
+			continue
+		}
+		seen[sx] = true
+		out = append(out, sx)
+	}
+	return out, nil
 }
 
 func validateDomainSuffix(s string) error {

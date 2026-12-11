@@ -166,6 +166,10 @@ data_plane:
       domain_suffix:
         - "claude.ai"
         # ... 按需补
+      # [新] 强制直连的域名后缀，先于分类池、广告/成人规则、CN 规则集和
+      # 上面的代理白名单。只改路由，不改 DNS；需固定国内 DoH 的后缀还要
+      # 加到下方 fake_ip_skip_suffixes。不要列入仍应走机场的域名。
+      direct_suffix: []
       # [不变] IP 类白名单 —— 硬编码 IP 的应用（Telegram MTProto 等）。
       # 走 no-resolve，**不依赖 DNS**，因此不受 DoH/嗅探失效影响。
       # 方案 B 下这些 CIDR 会被静态灌进 nft 集合，同样不依赖 DNS。

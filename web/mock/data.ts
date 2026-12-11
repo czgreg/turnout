@@ -410,6 +410,7 @@ export function whitelist(): Whitelist {
     geosites: ['geosite-openai', 'geosite-anthropic', 'geosite-github', 'geosite-google-gemini'],
     geoips: [],
     domain_suffix: ['claude.ai'],
+    direct_suffix: [],
     ip_cidr: [],
     fake_ip_skip: [],
   };

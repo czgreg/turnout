@@ -7,9 +7,9 @@ import (
 
 func TestMaskURLToken(t *testing.T) {
 	cases := []struct {
-		in       string
-		want     string // must contain
-		mustNot  string // must not contain (the original token)
+		in      string
+		want    string // must contain
+		mustNot string // must not contain (the original token)
 	}{
 		{
 			in:      "https://yuyun.example/sub?token=deadbeefdeadbeefdeadbeefdeadbeef",
@@ -17,13 +17,13 @@ func TestMaskURLToken(t *testing.T) {
 			mustNot: "deadbeefdeadbeefdeadbeefdeadbeef",
 		},
 		{
-			in:     "https://example.com/sub",
-			want:   "https://example.com/sub",
+			in:      "https://example.com/sub",
+			want:    "https://example.com/sub",
 			mustNot: "***",
 		},
 		{
-			in:     "https://example.com/sub?token=short",
-			want:   "****",
+			in:      "https://example.com/sub?token=short",
+			want:    "****",
 			mustNot: "short",
 		},
 	}
@@ -50,6 +50,20 @@ func TestValidateDomainSuffix(t *testing.T) {
 		if err := validateDomainSuffix(s); err == nil {
 			t.Errorf("validateDomainSuffix(%q) should have errored", s)
 		}
+	}
+}
+
+func TestNormalizeDomainSuffixes(t *testing.T) {
+	got, err := normalizeDomainSuffixes([]string{" Example.COM ", "example.com", "", "a.example.com"}, "direct_suffix")
+	if err != nil {
+		t.Fatalf("normalizeDomainSuffixes: %v", err)
+	}
+	want := []string{"example.com", "a.example.com"}
+	if strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Fatalf("normalizeDomainSuffixes = %v, want %v", got, want)
+	}
+	if _, err := normalizeDomainSuffixes([]string{"https://example.com"}, "direct_suffix"); err == nil {
+		t.Fatal("URL in direct_suffix should be rejected")
 	}
 }
 

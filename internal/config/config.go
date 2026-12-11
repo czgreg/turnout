@@ -947,6 +947,11 @@ type WhitelistConfig struct {
 	Geoips       StringList `yaml:"geoips"`
 	DomainSuffix []string   `yaml:"domain_suffix"`
 	IPCIDR       []string   `yaml:"ip_cidr"`
+	// DirectSuffix forces these domain suffixes DIRECT ahead of class pools,
+	// blocklists, CN rule-sets and the proxied whitelist. Unlike DomainSuffix,
+	// it never selects an airport. DNS is independent: add the same suffixes
+	// to FakeIPSkip only when they should explicitly use CN DoH.
+	DirectSuffix []string `yaml:"direct_suffix"`
 	// FakeIPSkip is surfaced via PUT /api/whitelist as `fake_ip_skip`.
 	// On mutation it is synced to cfg.DataPlane.DNS.FakeIPSkipSuffixes
 	// so the renderer picks it up without a separate API call.
