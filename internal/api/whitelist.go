@@ -50,6 +50,7 @@ func (s *Server) handleWhitelistGet(w http.ResponseWriter, r *http.Request) {
 		Geosites:     append([]string{}, wl.Geosites...),
 		Geoips:       append([]string{}, wl.Geoips...),
 		DomainSuffix: append([]string{}, wl.DomainSuffix...),
+		DirectSuffix: append([]string{}, wl.DirectSuffix...),
 		IPCIDR:       append([]string{}, wl.IPCIDR...),
 		FakeIPSkip:   append([]string{}, wl.FakeIPSkip...),
 	})
