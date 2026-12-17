@@ -1,5 +1,5 @@
 #!/bin/bash
-# turnout-gateway sidecar installer for a bypass-role node.
+# turnout-gateway installer for a bypass-role node.
 #
 # Run as root on the bypass node. Idempotent.
 # Idempotent — safe to re-run after edits.
@@ -14,9 +14,7 @@
 #   turnout-mihomo.service / turnout-gateway.service / turnout-nft.service /
 #   nft.conf.tmpl / iproute.sh / logrotate-turnout.conf
 #
-# Engine is mihomo, and it is the only binary installed. Upstream also shipped
-# a sing-box CLI as a helper for whitelistexpand; that package is gone, so no
-# second engine lands on the node.
+# Engine is mihomo, and it is the only data-plane binary installed.
 
 set -euo pipefail
 
@@ -32,8 +30,8 @@ fail() { printf '[install][FAIL] %s\n' "$*" >&2; exit 1; }
 [ "$EUID" -eq 0 ] || fail "must run as root (sudo)"
 
 # ---------------------------------------------------------------------------
-# 1. Pre-flight checks (Stage 0 verified these on ops@node.example.com, but
-#    re-check on every install in case node state drifted)
+# 1. Pre-flight checks
+# Re-check on every install in case node state drifted.
 
 precheck() {
   log "preflight: kernel $(uname -r)"
@@ -82,16 +80,15 @@ precheck() {
   if [ "$ingress_iface" = "$egress_iface" ]; then
     log "preflight: single-NIC layout — ingress and egress are both $ingress_iface"
     log "preflight:   proxied dials and management traffic share the link; confirm the"
-    log "preflight:   default route still points at the firewall (return path, 方案 B)"
+    log "preflight:   default route still points at the firewall (return path)"
   else
     log "preflight: ingress_iface=$ingress_iface egress_iface=$egress_iface"
   fi
 
-  # ingress_ip must already be configured on ingress_iface. Unlike upstream
-  # (where the tunnel interface was created by the VPN agent and its address
-  # was given to us), here the operator configures the address before running
-  # this installer — we deliberately do not assign it, because guessing
-  # addressing on the segment facing the firewall is how you create an outage.
+  # ingress_ip must already be configured on ingress_iface. The operator
+  # configures the address before running this installer — we deliberately do
+  # not assign it, because guessing addressing on the segment facing the
+  # firewall is how you create an outage.
   actual_ingress=$(ip -4 -o addr show "$ingress_iface" 2>/dev/null | awk '{print $4}' | cut -d/ -f1)
   echo "$actual_ingress" | grep -qx "$ingress_ip" \
     || fail "node.ingress_ip=$ingress_ip is not configured on $ingress_iface (found: ${actual_ingress:-none})"
@@ -184,12 +181,6 @@ precheck() {
     log "preflight:           right address: the default route will point at it."
   fi
 
-  # Do not collide with upstream's table ip nat if both are present.
-  if nft list table ip nat >/dev/null 2>&1 \
-     && ! nft list table ip nat | grep -q FEILIAN_; then
-    log "preflight: note — table ip nat exists without FEILIAN_ chains (another NAT ruleset is present)"
-  fi
-
   log "preflight: all good"
 }
 
@@ -211,7 +202,7 @@ install_mihomo() {
       *) fail "unsupported arch: $arch" ;;
     esac
     # Use the "compatible" variant — works on CPUs without AMD64-v3 (avx2),
-    # which several older forwarding-node hardware classes lack.
+    # including older node hardware.
     pkg="mihomo-linux-${go_arch}-compatible-v${MIHOMO_VERSION}"
     url="https://github.com/MetaCubeX/mihomo/releases/download/v${MIHOMO_VERSION}/${pkg}.gz"
     tmp=$(mktemp -d)
@@ -232,16 +223,7 @@ install_mihomo() {
 }
 
 # ---------------------------------------------------------------------------
-# 3. (removed) sing-box CLI install.
-#
-# Upstream installed /usr/local/bin/sing-box purely as a helper for
-# whitelistexpand's `rule-set decompile` step. That package was deleted along
-# with the upstream console integration, so nothing on this node shells out to
-# sing-box and no second binary is shipped. mihomo reads .mrs rule-sets
-# directly (see internal/mihomo/rules.go).
-
-# ---------------------------------------------------------------------------
-# 4. Install turnout-gateway binary + config
+# 3. Install turnout-gateway binary + config
 
 install_turnout() {
   [ -x "$SCRIPT_DIR/turnout-gateway" ] \
@@ -329,7 +311,7 @@ install_turnout() {
 }
 
 # ---------------------------------------------------------------------------
-# 5. Render nft + install policy-routing helper
+# 4. Render nft + install policy-routing helper
 
 install_nft() {
   # YAML-aware values from the binary's own parser; never grep YAML again
@@ -372,10 +354,10 @@ EOF
 }
 
 # ---------------------------------------------------------------------------
-# 5b. Install the return route through the firewall.
+# 5. Install the return route through the firewall.
 #
-# This is the entire "hand unproxied traffic back" mechanism (PLAN.md P2,
-# 方案 B). The classifier re-originates DIRECT flows from this host; without
+# This is the entire "hand unproxied traffic back" mechanism. The classifier
+# re-originates DIRECT flows from this host; without
 # a default route pointing at the firewall they would leave through the
 # egress NIC instead, defeating the bypass design and bypassing whatever
 # policy the firewall applies to normal office egress.
@@ -480,9 +462,7 @@ EOF
 # 6. Install systemd units + logrotate, enable, start
 
 install_units() {
-  # turnout-mihomo / turnout-gateway / turnout-nft. This is a greenfield
-  # deployment target, so upstream's legacy engine cleanup block is
-  # dropped — no node here ever carried that unit.
+  # Install the control plane, data plane, health sampler and kernel-rule units.
   for unit in turnout-mihomo.service turnout-gateway.service turnout-nft.service turnout-healthwatch.service; do
     [ -f "$SCRIPT_DIR/$unit" ] || continue
     install -m 0644 "$SCRIPT_DIR/$unit" "/etc/systemd/system/$unit"

@@ -5,27 +5,9 @@
 终端 → 防火墙（PBR 引流）→ 本设备判定 → 该翻墙的走海外池 / 不该翻墙的原样交回防火墙。
 DNS 同样经本设备处理。零客户端、零终端配置。
 
-派生自 [leap-gateway / Interchange](../leap-gateway)（飞连转发节点侧车），
-复用其控制面与 mihomo 数据面，替换入向模型并新增自检降级能力。
-
 ---
 
-## 1. 和上游的本质差异
-
-| 维度 | Interchange（上游） | turnout-gateway（本项目） |
-|---|---|---|
-| 部署位置 | 飞连转发节点，串在 VPN 出口 | 旁挂在防火墙边，靠 PBR 引流 |
-| 入向 | `tun0` + fwmark 策略路由 | 面向防火墙的物理口 + TPROXY |
-| 入向源地址 | 飞连客户端池 `10.8.x.0/24` | 办公网段（如 `10.1.0.0/16`） |
-| 判定后"不需要翻墙"的动作 | 从本机出口网卡直接出 | **交回防火墙**，由防火墙正常转发 |
-| 出向"翻墙" | 机场节点池 | 机场节点池（不变） |
-| 失效处理 | 飞书告警 + 人工 | + 本机 watchdog 主动摘除探活地址，防火墙自动回切 |
-
-一句话：**控制面几乎原样搬，数据面的"两条腿"要重新定义——一条出墙，一条回防火墙。**
-
----
-
-## 2. 拓扑与数据流
+## 1. 拓扑与数据流
 
 ```
                         办公室终端
@@ -60,7 +42,7 @@ DNS 同样经本设备处理。零客户端、零终端配置。
 
 **关键路由约束（必读）**
 
-已定方案 B（TPROXY 全量 + mihomo DIRECT 出站，见 PLAN.md P2）：
+数据面采用 TPROXY 全量 + mihomo DIRECT 出站：
 
 1. **默认路由指向防火墙那一侧的 next-hop**（`node.return.gateway_ip`）。
    这是回程的全部机制：mihomo 判定为 DIRECT 的流量从其出站走本机默认路由，
@@ -70,22 +52,21 @@ DNS 同样经本设备处理。零客户端、零终端配置。
      不匹配防火墙 PBR 的 `source-address = 办公网段`；
    - 你已确认防火墙 PBR 指定了原入接口，与本机回程出口不共用。
 
-   这正是方案 B 不需要单独回程物理口的原因。
+   这种回程设计因此不需要单独的回程物理口。
 3. 出墙流量由 mihomo 从 `node.egress_iface` 主动发起，**出站绑定该接口**，
    因此不经过默认路由（否则会被送进防火墙绕一圈再出去）。
 4. TPROXY 的 `ip rule fwmark 0x44 lookup 101` 只对本机"收到"的包生效；
    回程是 mihomo 主动发出的包，不打 fwmark。但仍需在 nft 侧确认
    **FORWARD 链没有挂 TPROXY**。
-5. 入向源 IP 由 TPROXY 保留（这正是上游 `inbounds.go` 弃用 TUN 的原因），
-   所以 per-terminal 成立——"用户身份用源 IP 够用"这条前提满足。
+5. TPROXY 保留入向源 IP，因此可以按终端分配出口。
    注意区分：**入向**源 IP 保留（用于识别终端），**回程**源 IP 会被 NAT
    （用于交还防火墙），两者不是一回事。
 
 ---
 
-## 3. 判定逻辑（沿用上游，不改）
+## 2. 判定逻辑
 
-白名单模式，规则的顺序与语义与 Interchange 完全一致（见 `internal/mihomo/rules.go` 上游实现）：
+白名单模式按以下顺序判定（实现见 `internal/mihomo/rules.go`）：
 
 ```
 1. IP-CIDR,私网段          → DIRECT   （交回防火墙）
@@ -111,10 +92,10 @@ DNS 同样经本设备处理。零客户端、零终端配置。
 **盲区**：端口不在上述列表、且非 TLS/HTTP/QUIC 的私有协议 → 走第 8 行直连。
 对白名单模型这是正确行为。
 
-**DNS 角色**：沿用上游的 `redir-host`（真实 IP，不用 fake-ip）+ SNI 嗅探。
-理由是上游 2026-07-06 从 fake-ip 切回 redir-host 的那两个故障（内网域被假 IP 误伤、
-机场节点域名解析失败）在办公环境只会更严重——办公网里 NAS、打印机、监控、
-内网业务系统大量靠纯 IP 或内网域名直连，fake-ip-filter 会变成一个无底洞。
+**DNS 角色**：使用 `redir-host`（真实 IP，不用 fake-ip）+ SNI 嗅探。
+办公网里的 NAS、打印机、监控和内网业务系统大量依靠纯 IP 或内网域名直连；
+使用真实 IP 可以避免 fake-ip 映射影响这些直连流量，也避免机场节点域名解析
+与代理出口之间形成循环依赖。
 
 > 暂不处理 DoH/ECH 场景（按你的要求）。届时终端自带 DoH 会让嗅探失效，
 > 这类流量落到第 8 行直连——**表现为"翻墙不生效"而不是"断网"**，
@@ -122,16 +103,16 @@ DNS 同样经本设备处理。零客户端、零终端配置。
 
 ---
 
-## 4. 出墙出口（沿用上游）
+## 3. 出墙出口
 
 机场订阅 + NodeScorer 双窗 EWMA 打分 + 池决策 + per-terminal（一个终端一个出口 IP，
-避免 Cloudflare/OpenAI 风控）+ 飞书告警。这部分代码不动。
+避免 Cloudflare/OpenAI 风控）+ 飞书告警，由控制面统一调度。
 
 规模维持现状（少量用户试用，实测 50 稳定 / 150 降级，瓶颈是机场带宽）。
 
 ---
 
-## 5. 失效与回切
+## 4. 失效与回切
 
 **手动回切是你的兜底，自动回切靠 IP-Link。** 华为 USG6000E 的约束：
 
@@ -208,30 +189,28 @@ revertive 语义对齐。`assert.go` 可能在我们下一次自检前就修好�
 
 ---
 
-## 6. 配置模型
+## 5. 配置模型
 
-见 `configs/gateway.example.yaml`。相对上游的 schema 变化：
+见 `configs/gateway.example.yaml`。主要字段：
 
-| 上游字段 | 新字段 | 说明 |
-|---|---|---|
-| `node.client_subnet` | 保留 | 改为办公网段 |
-| `node.tun0_gateway_ip` | `node.ingress_ip` | DNS 监听地址绑在它上面 |
-| （无） | `node.ingress_iface` | 面向防火墙的网卡名 |
-| `node.egress_iface` | 保留 | 出去到机场节点的网卡 |
-| （无） | `node.return.*` | **新增**：回程下一跳（指向防火墙） |
-| `data_plane.tproxy_port` | 保留 | 必需 |
-| `data_plane.tun.enabled` | 保留（`false`） | 上游也是靠 TPROXY，TUN 块只是占位 |
-| （无） | `watchdog.*` | **新增**：自检间隔、检查项、探活地址（必填）、降级开关 |
+| 字段 | 说明 |
+|---|---|
+| `node.client_subnet` | 防火墙 PBR 引流过来的办公网段 |
+| `node.ingress_ip` | 引流网段中的本机地址，也是 DNS 监听地址 |
+| `node.ingress_iface` | 面向防火墙的网卡 |
+| `node.egress_iface` | 连接机场节点的出向网卡 |
+| `node.return.*` | 指向防火墙的回程下一跳与路由参数 |
+| `data_plane.tproxy_port` | 必需的 TPROXY 监听端口 |
+| `watchdog.*` | 自检间隔、检查项、探活地址和降级开关 |
 
-`subscriptions:` 块语义不变。
+`subscriptions:` 块由各节点独立维护。
 
-> ⚠️ 上游 `CLAUDE.md` 的硬规则在本项目同样有效：
-> **任何情况下不得增删改重排节点订阅**。从上游同步配置 schema 时，
+> ⚠️ **任何情况下不得增删改重排节点订阅**。同步配置 schema 时，
 > 必须把目标节点的 `subscriptions:` 块原样拼接回去。
 
 ---
 
-## 7. 运行观测（turnout-healthwatch）
+## 6. 运行观测（turnout-healthwatch）
 
 随包部署的采样器，每 60s 把系统状态写成一行 JSON，落到
 `/var/lib/turnout/health/health-YYYY-MM-DD.jsonl`（保留 30 天）。它独立于
@@ -273,8 +252,7 @@ sudo turnout-healthwatch --summary --summary-hours 24
 
 ---
 
-## 8. 文档
+## 7. 文档
 
-- [`PLAN.md`](PLAN.md) — 基于 Interchange 的修改开发计划（分阶段、可验证）
-- [`CHANGES-FROM-UPSTREAM.md`](CHANGES-FROM-UPSTREAM.md) — 逐包/逐文件的保留、修改、删除、新增清单
+- [`docs/api.md`](docs/api.md) — REST API 参考
 - `configs/gateway.example.yaml` — 注释版配置模板

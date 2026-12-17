@@ -540,8 +540,8 @@ cat <<'MANUAL'
   2. IP-Link 的 destination 等于 watchdog.liveness_ip，
      并已放行 local→untrust 的探测报文（否则永远 Up 不起来）。
   3. 办公网内网系统没有基于源 IP 的 ACL。
-     方案 B 的回程会做 NAT，源 IP 变成旁挂机地址；若内网依赖源 IP，
-     需要改用方案 A（见 PLAN.md P2）。
+     旁挂机的回程会做 NAT，源 IP 变成旁挂机地址；若内网依赖源 IP，
+     需要调整回程设计，避免 NAT 后丢失终端源 IP。
 
 切换演练（人工，每次 5 分钟）：
   · 防火墙上手动切回直连 → 确认全网恢复、无残留

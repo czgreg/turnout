@@ -285,6 +285,9 @@ func TestNewAsserter_DisabledWithoutDataPath(t *testing.T) {
 	if a := NewAsserter("", "ens19", 7893, true); a != nil {
 		t.Error("empty client_subnet must disable the asserter")
 	}
+	if a := NewAsserter("10.1.0.0/16", "", 7893, true); a != nil {
+		t.Error("empty ingress_iface must disable the asserter")
+	}
 	if a := NewAsserter("10.1.0.0/16", "ens19", 0, true); a != nil {
 		t.Error("tproxy_port 0 must disable the asserter")
 	}

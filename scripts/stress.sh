@@ -3,7 +3,7 @@
 #
 # Ramps simulated concurrent "users" through the turnout-internal mihomo HTTP
 # proxy (127.0.0.1:11080 by default), sampling mihomo CPU / RSS / request
-# latency at each tier. Run it ON the forwarding node (it needs the local
+# latency at each tier. Run it ON the bypass node (it needs the local
 # proxy + access to mihomo's process stats).
 #
 #   sudo bash scripts/stress.sh
@@ -135,8 +135,8 @@ PY
 }
 
 # Build a minimal config holding ONLY the named proxy. Everything that could
-# collide with the live instance is explicitly off: no tun, no tproxy-port, no
-# redir-port, no external-controller, and a DNS block that resolves internally
+# collide with the live instance is explicitly off: no transparent-proxy or
+# redirect listeners, no external-controller, and a DNS block that resolves internally
 # but binds no listener (omitting dns entirely would push the proxy server's
 # own hostname onto the system resolver, which on this node is the live
 # mihomo — an accidental dependency on the process we are trying to isolate).
@@ -158,7 +158,6 @@ cfg = {
     "mode": "rule",
     "log-level": "warning",
     "ipv6": False,
-    "tun": {"enable": False},
     "dns": {
         "enable": True,
         "ipv6": False,

@@ -7,9 +7,8 @@ Description=Inject turnout nft rules + TPROXY iptables rules for the bypass role
 #      ingress NIC from the diverted office segment, route to mihomo's
 #      tproxy-port (preserving real client sourceIP for per-terminal routing)
 #
-# No BindsTo= on a tunnel unit: the bypass role has no tun0. What must exist
-# instead is the ingress NIC itself, and iproute.sh checks for it before
-# touching iptables — see its header.
+# The ingress NIC must exist before these rules are installed; iproute.sh
+# checks it before touching iptables — see its header.
 #
 # PartOf=turnout-mihomo.service: when mihomo restarts, re-run iproute.sh up
 # so the iptables TPROXY chain and ip rule are cleanly re-applied.

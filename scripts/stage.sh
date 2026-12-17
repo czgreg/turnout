@@ -11,9 +11,7 @@
 #   rule-sets/*.mrs       (cn infra + tags referenced by gateway.yaml's
 #                          whitelist, fetched from MetaCubeX /meta/ branch)
 #
-# Engine is always mihomo. No sing-box binary is shipped: the only thing that
-# needed it was whitelistexpand's geoip decompile, and that whole chain went
-# away with the upstream console integration. mihomo reads .mrs directly.
+# Engine is always mihomo. It reads .mrs rule-sets directly.
 #
 # Usage on operator workstation:
 #   cp configs/gateway.example.yaml gateway.yaml   # then edit subscription URL + node values
@@ -88,7 +86,7 @@ GOOS=linux GOARCH="$GOARCH" CGO_ENABLED=0 go build \
 ls -lh "$STAGE_DIR/turnout-healthwatch" | awk '{print "[stage] turnout-healthwatch", $5}'
 
 # 2. mihomo data-plane binary. Use the "compatible" build (non-AMD64-v3)
-# so it runs on older forwarding-node hardware classes that lack AVX2.
+# so it also runs on older node hardware that lacks AVX2.
 M_PKG="mihomo-linux-${GOARCH}-compatible-v${MIHOMO_VERSION}"
 M_GZ="$STAGE_CACHE/${M_PKG}.gz"
 if [ ! -f "$M_GZ" ]; then
@@ -120,8 +118,7 @@ cp "$GATEWAY_YAML" "$STAGE_DIR/gateway.yaml"
 log "gateway.yaml copied from $GATEWAY_YAML"
 
 # 5. deploy/node/* — install.sh, *.service, nft.conf.tmpl, iproute.sh,
-# logrotate-turnout.conf. The sing-box data-plane unit was retired in the
-# 2026-06 upstream engine cleanup; only mihomo + gateway + nft units ship.
+# logrotate-turnout.conf. Only the mihomo data plane and its supporting units ship.
 cp deploy/node/install.sh \
    deploy/node/iproute.sh \
    deploy/node/render-rules.sh \

@@ -7,9 +7,8 @@
 // turnout-gateway runs co-located with the mihomo data plane. A direct
 // `net.Dial` to an overseas host like raw.githubusercontent.com egresses
 // through the host's main interface — straight into the GFW, where the
-// connection is reset or blackholed. Result: indefinite timeout. This was
-// the root cause of the subscribe-fetcher outage memo'd as
-// the upstream forwarding-node quirks memo (pitfall #6).
+// connection is reset or blackholed. Result: indefinite timeout. Routing
+// through the local data plane avoids that failure mode.
 //
 // (Under the former fake-ip DNS mode this bit harder: the host resolver
 // handed back 198.18.x.x for overseas names and the direct dial went

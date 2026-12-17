@@ -90,7 +90,7 @@ api:
 | `scripts/pool-monitor.py` | `http://127.0.0.1:18080` | `https://` + `ssl.create_default_context(cafile=cert.pem)` |
 | `Makefile`（笔记本 → 节点） | `TURNOUT_API ?= http://$(NODE_HOST):18080` | `https://...`；新增 `TURNOUT_PIN`，未设置时经 SSH 读节点证书算出 pin，缓存到 `.turnout/<host>.pin`（加入 `.gitignore`）；curl 用 `--pinnedpubkey sha256//<pin>`，不依赖 SAN |
 | `scripts/deploy.sh`（笔记本 → 节点） | `http://$HOST:18080` | 同 Makefile：先经 SSH 取 pin，再 `--pinnedpubkey` |
-| `web/vite.config.ts` dev 代理 | `LEAP_API` 默认 `http://127.0.0.1:18080` | 默认 `https://`，代理加 `secure: false`（经 `ssh -L` 隧道，链路已由 SSH 保护） |
+| `web/vite.config.ts` dev 代理 | `TURNOUT_API` 默认 `http://127.0.0.1:18080` | 默认 `https://`，代理加 `secure: false`（经 `ssh -L` 隧道，链路已由 SSH 保护） |
 | `docs/api.md`、`configs/gateway.example.yaml` | http 示例 | 改为 https，补充 pin / cacert 用法 |
 
 已实测（2026-10-30，macOS curl 8.7.1 / OpenSSL 3.6）：`-k` 打开时 curl 仍校验 pin，pin 不匹配时以

@@ -1,10 +1,9 @@
 [Unit]
 Description=mihomo (turnout-gateway data plane)
 Documentation=https://wiki.metacubex.one/
-# No BindsTo= on any tunnel/VPN unit: the bypass role has no tun0. Its inputs
-# are the ingress NIC (from the firewall) and the egress NIC (to the airport
-# nodes), and systemd has no generic "interface is up" dependency to express
-# that without networkd. iproute.sh verifies the ingress interface exists
+# The data path uses the ingress NIC (from the firewall) and egress NIC (to
+# the airport nodes). systemd has no generic "interface is up" dependency to
+# express that without networkd. iproute.sh verifies the ingress interface exists
 # before installing TPROXY rules, which surfaces a missing NIC at start time
 # with a clearer message than a failed unit dependency would.
 After=network-online.target

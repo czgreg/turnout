@@ -1,31 +1,10 @@
-// Package mihomo renders a complete mihomo (clash.meta) Clash YAML config
-// from turnout-gateway's parsed subscription outbounds + node config + whitelist.
-// It mirrors internal/singbox/renderer.go's high-level behavior but produces
-// a different proxy engine's config.
+// Package mihomo renders a complete mihomo Clash YAML config from
+// turnout-gateway's parsed subscription outbounds, node config and whitelist.
 //
-// Key architectural difference from the sing-box renderer:
-//
-//	sing-box: out (selector) → urltest-primary → [first sub's nodes]
-//	                        → urltest-backup  → [other subs' nodes]   (dormant)
-//	                        → direct
-//	          single-active. backup pool only used during primary failure.
-//
-//	mihomo:   out (selector) → default-pool (load-balance, consistent-hashing)
-//	                        → pin    (manual selector for ops override)
-//	                        → DIRECT
-//	          default-pool MEMBER LIST = ALL enabled subs' nodes filtered by
-//	          NodePattern. consistent-hashing: same destination → same node
-//	          (sticky), different destinations → spread across nodes. All
-//	          nodes are simultaneously active under different flows.
-//
-// Config schema mappings (sing-box → mihomo):
-//
-//	dns.servers / dns.rules     → dns: { nameserver, fallback, ... } block
-//	inbounds[type=tun]          → tun: { enable, device, stack, ... } block
-//	inbounds[type=http loopback]→ mixed-port + ports: { http: ... }
-//	outbounds                   → proxies: + proxy-groups:
-//	route.rule_set              → rule-providers: + rules: with RULE-SET,...
-//	experimental.clash_api      → external-controller + secret
+// The out selector chooses between default-pool, the manual pin selector and
+// DIRECT. default-pool contains enabled subscription nodes filtered by
+// NodePattern and uses consistent-hashing: one destination sticks to one node,
+// while different destinations can use different healthy members.
 package mihomo
 
 import (
@@ -172,9 +151,8 @@ func NewRenderer(cfg config.DataPlaneConfig) *Renderer {
 }
 
 // WithNode attaches the bypass node's role info (diverted subnet, ingress
-// address, egress iface). Required for production rendering — without it we
-// omit the TUN inbound and the rendered config is only useful for static
-// validation.
+// address, egress iface). Production rendering requires it for the DNS
+// listener and per-terminal source-IP rules.
 func (r *Renderer) WithNode(n config.NodeConfig) *Renderer {
 	r.node = n
 	return r
@@ -409,12 +387,9 @@ func (r *Renderer) build(outbounds []subscribe.Outbound) map[string]any {
 	}
 
 	doc["dns"] = r.buildDNS()
-	doc["tun"] = r.buildTUN()
 	doc["sniffer"] = r.buildSniffer()
-	// TPROXY port: when set, mihomo accepts transparent-proxy connections that
-	// the kernel routes via iptables TPROXY + fwmark. This preserves the
-	// real client sourceIP, unlike TUN mode, enabling per-terminal
-	// source-IP-based routing. TUN is kept for DNS hijacking (any:53).
+	// TPROXY preserves the real client sourceIP, enabling per-terminal
+	// source-IP-based routing.
 	if r.cfg.TProxyPort > 0 {
 		doc["tproxy-port"] = r.cfg.TProxyPort
 	}

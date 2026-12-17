@@ -9,8 +9,7 @@
 #     ingress interface from the office subnet to mihomo's tproxy-port
 #     (7893). The kernel's TPROXY target preserves the original client
 #     sourceIP, so mihomo's /connections metadata shows real per-terminal
-#     IPs — unlike TUN mode which collapses everything to 198.18.0.0 and
-#     would break per-terminal egress pinning.
+#     IPs for stable egress pinning.
 #   - ip rule + ip route: route TPROXY-marked packets (fwmark 0x44) to
 #     local (lo), so the kernel delivers them to mihomo's tproxy socket.
 #
@@ -52,10 +51,8 @@ DNS_HIJACK="${TURNOUT_DNS_HIJACK:-1}"
 # have to match on source alone, and the DIRECT path (which mihomo re-originates
 # from this host) could match and loop.
 [ -n "$INGRESS_IFACE" ] || { echo "TURNOUT_INGRESS_IFACE not set in $ENV_FILE" >&2; exit 1; }
-# TPROXY is the production data path; tproxy_port=0 means gateway.yaml is
-# misconfigured (TUN-only mode is not supported — it collapses all client
-# sourceIPs to 198.18.0.0). Fail fast rather than installing a rule that
-# targets port 0.
+# TPROXY is the only supported data path; tproxy_port=0 means gateway.yaml
+# is misconfigured. Fail fast rather than installing a rule that targets port 0.
 [ "$TPROXY_PORT" -gt 0 ] 2>/dev/null \
     || { echo "TURNOUT_TPROXY_PORT=$TPROXY_PORT — set data_plane.tproxy_port (e.g. 7893) in /etc/turnout/gateway.yaml and re-run install.sh" >&2; exit 1; }
 [ "$API_PORT" -gt 0 ] 2>/dev/null \

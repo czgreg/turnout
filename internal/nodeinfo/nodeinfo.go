@@ -45,10 +45,8 @@ type Interface struct {
 // an operator needs when the firewall reports the node down, or when traffic
 // stops being diverted.
 //
-// Upstream reported the VPN's own services here (tun0, vpn, proxy,
-// sentry). None of those exist in a bypass deployment, so the fields are
-// replaced rather than renamed: reporting four permanently-inactive services
-// would be noise that trains the operator to ignore the panel.
+// These fields describe only the physical ingress, return route and liveness
+// address used by the bypass deployment.
 type IngressInfo struct {
 	// IngressIfaceUp is whether the NIC carrying diverted traffic is up.
 	// If this is down, nothing arrives and the classifier sees no traffic
@@ -68,13 +66,11 @@ type IngressInfo struct {
 }
 
 type TurnoutInfo struct {
-	GatewayVersion string            `json:"gateway_version"`
-	// Engine is the active data-plane name: "mihomo" or "sing-box".
+	GatewayVersion string `json:"gateway_version"`
+	// Engine is the active data-plane name.
 	Engine string `json:"engine"`
-	// EngineVersion is the version string of the active data-plane binary
-	// (mihomo's banner or sing-box's `version` output). Empty when the
-	// binary is missing or doesn't respond. Replaces the older
-	// `singbox_version` field which was misleading under engine=mihomo.
+	// EngineVersion is the version string reported by the data-plane binary.
+	// Empty when the binary is missing or doesn't respond.
 	EngineVersion string            `json:"engine_version"`
 	Services      map[string]string `json:"services"`
 }
@@ -83,7 +79,7 @@ type TurnoutInfo struct {
 type Reporter struct {
 	node     config.NodeConfig
 	gatewayV string
-	engine   string // active data-plane: "mihomo" or "sing-box"
+	engine   string // active data-plane name
 
 	// livenessFn reports whether the watchdog is currently holding the
 	// liveness address. Injected rather than importing internal/watchdog so
