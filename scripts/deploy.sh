@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# scripts/deploy.sh — build turnout-gateway and deploy to one or more forwarding nodes.
+# scripts/deploy.sh — build turnout-gateway and deploy to one or more bypass nodes.
 #
 # Usage:
 #   scripts/deploy.sh <host> [<host> ...]          # deploy to given nodes

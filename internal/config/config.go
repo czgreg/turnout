@@ -300,8 +300,6 @@ type APIConfig struct {
 	//
 	// What actually protects the control plane on an open LAN is TLS (see
 	// TLS below) plus the session check on every /api/* request.
-	// NEVER include the tun0 client_subnet here; those are untrusted
-	// end-user terminals.
 	AllowFrom []string `yaml:"allow_from,omitempty"`
 	// TLS makes api.listen speak HTTPS. On by default: the port is reachable
 	// from the whole office LAN, and a bearer token sent over plain HTTP is
@@ -407,12 +405,8 @@ type SubscriptionEntry struct {
 // segment whose traffic the firewall diverts to us, the interface that
 // diversion arrives on, and how we hand unproxied traffic back.
 //
-// Bypass deployment differs from upstream's sidecar role in one essential
-// way: upstream's node was the network's egress, so "DIRECT" meant "leave
-// through our own NIC". Here we are a detour beside the firewall, so
-// DIRECT means "hand the packet back to the firewall" — and that requires
-// a default route pointing at the firewall rather than at the internet.
-// See ReturnConfig.
+// DIRECT means "hand the packet back to the firewall" through a default
+// route pointing at the firewall. See ReturnConfig.
 type NodeConfig struct {
 	// ClientSubnet is the CIDR of the office segment whose traffic the
 	// firewall's PBR diverts to us (e.g. "10.1.0.0/16"). Must match the
@@ -423,12 +417,9 @@ type NodeConfig struct {
 	// binds to (see data_plane.dns.listen), and the address the firewall's
 	// PBR rule points at as next-hop. Typically a /30 or /29 alongside the
 	// firewall.
-	//
-	// Renamed from upstream's Tun0GatewayIP: there is no tun0 here.
 	IngressIP string `yaml:"ingress_ip"`
 
-	// IngressIface is the NIC that carries diverted traffic from the
-	// firewall. Replaces upstream's tun0.
+	// IngressIface is the NIC that carries diverted traffic from the firewall.
 	IngressIface string `yaml:"ingress_iface"`
 
 	// EgressIface is the NIC used to reach airport nodes on the public
@@ -448,10 +439,9 @@ type NodeConfig struct {
 const DefaultReturnMTU = 1400
 
 // ReturnConfig pins the return path for traffic that the classifier sends
-// DIRECT. Under the chosen design (see PLAN.md P2, "方案 B") this is the
-// whole mechanism: mihomo re-originates a DIRECT flow from this host, and
-// the default route sends it to the firewall's address rather than to the
-// internet. install.sh installs exactly that route.
+// DIRECT. mihomo re-originates a DIRECT flow from this host, and the default
+// route sends it to the firewall's address rather than to the internet.
+// install.sh installs exactly that route.
 //
 // Why this does not loop: the return flow originates from this host, so its
 // source address is not in ClientSubnet and the firewall's PBR rule (which
@@ -672,9 +662,9 @@ type DataPlaneConfig struct {
 
 	ClashAPI ClashAPIConfig `yaml:"clash_api"`
 
-	// TUN drives mihomo's TUN inbound that catches forwarded traffic via
-	// fwmark policy routing.
-	TUN TUNConfig `yaml:"tun"`
+	// RetiredTUN accepts the removed `tun:` block so existing gateway.yaml
+	// files still load. It has no effect and is never written back.
+	RetiredTUN retiredTUN `yaml:"tun,omitempty"`
 
 	// DNS drives mihomo's DNS server upstreams.
 	DNS DNSConfig `yaml:"dns"`
@@ -687,19 +677,12 @@ type DataPlaneConfig struct {
 	URLTest URLTestConfig `yaml:"url_test"`
 
 	// TProxyPort is the port mihomo listens on for transparent-proxy
-	// (TPROXY) inbound traffic. When non-zero, iproute.sh redirects
-	// non-DNS TCP/UDP from the diverted office subnet to this port using
-	// the kernel's TPROXY target, which preserves the original client
+	// (TPROXY) inbound traffic. iproute.sh redirects non-DNS TCP/UDP from
+	// the diverted office subnet to this port, preserving the original client
 	// source IP in mihomo's connection metadata.
 	//
-	// This is the ONLY mechanism that preserves real source IPs. TUN mode
-	// (system OR gvisor) always reports 198.18.0.0 for all clients because
-	// the network stack reconstructs TCP connections without propagating the
-	// original IP header — confirmed on production node 89, 2026-06-06.
-	//
-	// per_terminal routing (load_balance.per_terminal) REQUIRES this field
-	// to be set. Validation refuses tproxy_port=0 — TUN-only mode collapses
-	// all clients to 198.18.0.0 and is no longer a supported deploy path.
+	// per_terminal routing (load_balance.per_terminal) requires this field.
+	// Validation refuses tproxy_port=0.
 	TProxyPort int `yaml:"tproxy_port"`
 
 	// Legacy ad-hoc inbounds, retained for cmd/selftest. Empty = omitted.
@@ -707,27 +690,24 @@ type DataPlaneConfig struct {
 	HTTPListen  string `yaml:"http_listen"`
 }
 
+// retiredTUN swallows the data_plane.tun block that TUN-era binaries wrote
+// into gateway.yaml: configstore round-trips the whole Config, so every node
+// that saved through the API still carries one. Without this, KnownFields
+// would refuse those files and a new binary could not load its own node's
+// config. IsZero keeps the block out of every file written back, so the next
+// API write drops it from disk.
+type retiredTUN struct{ present bool }
+
+func (t *retiredTUN) UnmarshalYAML(*yaml.Node) error {
+	t.present = true
+	return nil
+}
+
+func (retiredTUN) IsZero() bool { return true }
+
 type ClashAPIConfig struct {
 	ExternalController string `yaml:"external_controller"`
 	Secret             string `yaml:"secret"`
-}
-
-type TUNConfig struct {
-	Enabled       bool   `yaml:"enabled"`
-	InterfaceName string `yaml:"interface_name"`
-	Address       string `yaml:"address"` // e.g. "172.19.0.1/30"
-	FWMark        int    `yaml:"fwmark"`
-	RoutingTable  int    `yaml:"routing_table"`
-	// Stack selects mihomo's TUN network stack:
-	//   "system" (default) — kernel handles the TUN socket.
-	//   "gvisor"           — userspace stack.
-	//
-	// IMPORTANT: neither stack preserves the real client sourceIP in mihomo's
-	// connection metadata. Both collapse sourceIP to 198.18.0.0 (the TUN device
-	// address) because the kernel/gvisor stack reconstructs the TCP connection
-	// from raw TUN packets without propagating the original IP header.
-	// Per-terminal routing requires TPROXY (data_plane.tproxy_port), not gvisor.
-	Stack string `yaml:"stack"`
 }
 
 // LoadBalanceConfig tunes how overseas (default-pool-bound) traffic is spread.
@@ -739,9 +719,7 @@ type LoadBalanceConfig struct {
 	// same IP) that trips OpenAI/Cloudflare anomaly detection.
 	//
 	// REQUIRES data_plane.tproxy_port to be set. TPROXY preserves the real
-	// client sourceIP so SRC-IP-CIDR slicing works. TUN mode
-	// (tproxy_port=0) always collapses all clients to 198.18.0.0 regardless
-	// of TUN stack (confirmed on production node 89, 2026-06-06).
+	// client sourceIP so SRC-IP-CIDR slicing works.
 	//
 	// Mechanism: the renderer slices node.client_subnet into per-/32
 	// SRC-IP-CIDR rules under a `perterm` sub-rule, assigning each terminal
@@ -751,7 +729,7 @@ type LoadBalanceConfig struct {
 }
 
 type DNSConfig struct {
-	// Listen overrides the default <Tun0GatewayIP>:53. Useful in lab.
+	// Listen overrides the default <IngressIP>:53. Useful in lab.
 	Listen string `yaml:"listen"`
 	// CNDoH is the upstream pool for CN-side resolution.
 	CNDoH []string `yaml:"cn_doh"`
@@ -852,8 +830,7 @@ type DNSConfig struct {
 	// With hijack on, iproute.sh DNATs non-local dport-53 traffic from
 	// client_subnet to <ingress_ip>:53 (mihomo's DNS). conntrack rewrites
 	// the reply's source back to the resolver the client asked, so the
-	// terminal sees 119.29.29.29 answer — same model as OpenClash /
-	// ShellCrash "DNS hijack", sing-box hijack-dns, mihomo tun dns-hijack.
+	// terminal sees the original resolver answer.
 	//
 	// Encrypted DNS (DoT 853, DoH 443) is not captured: DoH is ordinary
 	// HTTPS and DoT would need TLS termination. Those terminals fall back
@@ -1519,6 +1496,10 @@ func Load(path string) (*Config, error) {
 	if err := dec.Decode(&c); err != nil {
 		return nil, fmt.Errorf("parse config: %w", err)
 	}
+	if c.DataPlane.RetiredTUN.present {
+		slog.Warn("config: data_plane.tun is no longer supported and is ignored; TPROXY is the only data path",
+			"path", path)
+	}
 	c.applyDefaults()
 	if err := c.validateAPI(); err != nil {
 		return nil, err
@@ -1563,9 +1544,8 @@ func (c *Config) validateReturnMTU() error {
 
 func (c *Config) applyDefaults() {
 	if c.API.Listen == "" {
-		// 18080 (not 8080) — inherited from upstream, where another agent
-		// owned 127.0.0.1:8080. Any free port works; this one is kept so the
-		// docs and deploy scripts stay consistent.
+		// Loopback-only by default; remote access requires an explicit listen
+		// address and the API TLS/session protections above.
 		c.API.Listen = "127.0.0.1:18080"
 	}
 	if c.Subscribe.HTTPTimeout == 0 {
@@ -1684,23 +1664,6 @@ func (c *DataPlaneConfig) ApplyDefaults() {
 	}
 	if c.ClashAPI.ExternalController == "" {
 		c.ClashAPI.ExternalController = "127.0.0.1:9090"
-	}
-
-	// TUN defaults — only used when TUN.Enabled is true.
-	if c.TUN.InterfaceName == "" {
-		c.TUN.InterfaceName = "utun-turnout"
-	}
-	if c.TUN.Address == "" {
-		c.TUN.Address = "172.19.0.1/30"
-	}
-	if c.TUN.FWMark == 0 {
-		c.TUN.FWMark = 0x42
-	}
-	if c.TUN.RoutingTable == 0 {
-		c.TUN.RoutingTable = 100
-	}
-	if c.TUN.Stack == "" {
-		c.TUN.Stack = "system"
 	}
 
 	// DNS defaults.

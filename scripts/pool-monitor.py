@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """pool-monitor.py — sample pool admission latency + pool quality on one node.
 
-Runs ON the forwarding node (needs the loopback API). Appends one JSON object
+Runs ON the bypass node (needs the loopback API). Appends one JSON object
 per invocation to a JSONL file; never rewrites history, so a systemd timer can
 call it every 2h and the file becomes the time series.
 

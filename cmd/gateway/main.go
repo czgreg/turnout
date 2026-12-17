@@ -717,14 +717,11 @@ func runValidate(cfg *config.Config, r api.Renderer) error {
 	slog.Info("validate: mihomo -t passed")
 
 	// 4. Configuration constraints.
-	// TPROXY is the production data path. TUN-only mode collapses all
-	// client sourceIPs to 198.18.0.0, which silently breaks per-terminal
-	// routing, /connections metadata, and any future feature that depends
-	// on real srcIP. turnout-nft.service / iproute.sh also run unconditionally,
-	// so a 0/unset tproxy_port would attempt to install an iptables rule
-	// targeting port 0. Refuse to validate it.
+	// TPROXY is the only supported data path: it preserves client source
+	// IPs for per-terminal routing and /connections metadata. A 0/unset
+	// tproxy_port would also make iproute.sh target port 0. Refuse it.
 	if cfg.DataPlane.TProxyPort == 0 {
-		return fmt.Errorf("validate: data_plane.tproxy_port must be > 0 (TPROXY is the production path; TUN-only collapses all clients to 198.18.0.0). Set tproxy_port: 7893 in gateway.yaml")
+		return fmt.Errorf("validate: data_plane.tproxy_port must be > 0; set tproxy_port: 7893 in gateway.yaml")
 	}
 	for _, pool := range cfg.Pools {
 		for _, tag := range pool.RuleSets {

@@ -1,8 +1,8 @@
 // sniffer.go — protocol sniffer (TLS SNI / HTTP Host / QUIC ALPN extraction).
 //
 // Why this is load-bearing:
-//   Under redir-host DNS there is no fake-ip back-mapping — mihomo's TUN
-//   sees the real destination IP and nothing else. The sniffer is the ONLY
+//   Under redir-host DNS there is no fake-ip back-mapping — the TPROXY
+//   inbound sees the real destination IP and nothing else. The sniffer is the
 //   mechanism that recovers the domain: it reads the SNI / Host / ALPN off
 //   the connection itself and rewrites the destination from IP → domain, so
 //   geosite rules can classify the flow. Without it, only geoip rules could
@@ -19,8 +19,6 @@
 //   sees one session from multiple ASNs and trips its session-anomaly
 //   response. Keyed by domain (post-sniff), every flow of one site sticks
 //   to one node: a single egress IP per session.
-//
-// Production trigger: 2026-06-06, post mihomo cutover on 89.
 //
 // Tunables explained:
 //   - parse-pure-ip:        sniff even when the destination is a pure IP.

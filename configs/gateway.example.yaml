@@ -1,24 +1,23 @@
 # Turnout · 道岔网关 —— 示例配置
 #
 # 复制为 gateway.yaml 并编辑。部署到旁挂机的 /etc/turnout/gateway.yaml。
-# 本文件相对上游 leap-gateway 的 schema 差异，逐项标注了 [新] / [改] / [不变]。
 #
-# ⚠️ 硬规则（继承自上游 CLAUDE.md）：
+# ⚠️ 硬规则：
 #   `subscriptions:` 块是运维私有资产，各节点刻意不同（地域/合同/成本）。
 #   任何配置同步、schema 迁移、yaml 拼接，都**不得**增删改重排其中的条目。
 #   迁移时必须把目标节点的 subscriptions: 块原样拼回。
 
 api:
-  # [不变] 18080。沿用上游默认端口，省得改文档与部署脚本。
+  # 默认端口 18080。
   # 默认只监听本机；需要远程访问改 "0.0.0.0:18080"（HTTPS + 登录会话保护）。
   listen: "127.0.0.1:18080"
 
-  # [改] 认证是账号密码登录，不再是 token。首次启动没有凭据文件时自动创建内置账号
+  # 认证是账号密码登录，不再是 token。首次启动没有凭据文件时自动创建内置账号
   # turnout / turnout（PBKDF2 哈希，0600），登录后到控制台「账号安全」改掉。
   # 凭据文件不随 make redeploy 离开节点；默认路径见下，一般不用写。
   # credentials_file: /var/lib/turnout/credentials.json
 
-  # [新] 控制面走 HTTPS。默认开启，留空即可：节点首次启动时在
+  # 控制面走 HTTPS。默认开启，留空即可：节点首次启动时在
   # /var/lib/turnout/api-tls/ 生成自签证书（397 天），到期前 30 天同一把私钥自动续期。
   # 浏览器首次访问前用 `make tls-info NODE=...` 核对指纹；脚本钉公钥（见 docs/api.md）。
   # tls:
@@ -28,7 +27,7 @@ api:
   #   extra_sans: []         # 经 NAT / 域名访问时补充的地址
 
 subscribe:
-  # [不变] 0 = 关闭周期刷新，只接受 POST /api/subscribe/refresh 手动触发。
+  # 0 = 关闭周期刷新，只接受 POST /api/subscribe/refresh 手动触发。
   # 必须是 duration 字符串，裸 0 会 unmarshal 失败。
   refresh_interval: 0s
   refresh_on_startup: true
@@ -39,7 +38,7 @@ subscribe:
   # 只在别的 UA 能拿到更多节点时给出 suggested_ua 提示。
   user_agent: "mihomo/1.19.26"
 
-# [不变] 至少一个订阅。format: auto | clash | singbox | uri | sip008
+# 至少一个订阅。format: auto | clash | singbox | uri | sip008
 subscriptions:
   - name: "main"
     url: "https://example.com/your/subscription/url"
@@ -47,41 +46,40 @@ subscriptions:
     enabled: true
 
 # ─────────────────────────────────────────────────────────────
-# 旁挂角色定义 —— 本节点全部改动集中在这一块
+# 旁挂节点网络
 # ─────────────────────────────────────────────────────────────
 node:
-  # [改] 上游的 VPN 客户端池 → 办公网网段。这是 PBR 引流过来、需要判定的源地址范围。
+  # PBR 引流过来、需要判定的办公网源地址范围。
   # 必须与防火墙上 PBR 规则的 source-address 一致。
   client_subnet: "10.1.0.0/16"
 
-  # [新] 面向防火墙的网卡（收引流、送回程）。替换上游的 tun0。
+  # 面向防火墙的网卡（收引流、送回程）。
   # 防火墙上 PBR 的下一跳就指到本机这个网卡的同网段地址。
   ingress_iface: "ens19"
 
-  # [新] 本机在引流网段上的地址。mihomo 的 DNS 服务监听在这个地址的 :53，
-  # 替代上游的 node.tun0_gateway_ip。
+  # 本机在引流网段上的地址。mihomo 的 DNS 服务监听在这个地址的 :53。
   ingress_ip: "10.255.255.2"
 
-  # [不变] 出去到机场节点的网卡。mihomo 的代理出站绑定它。
+  # 出去到机场节点的网卡。mihomo 的代理出站绑定它。
   egress_iface: "ens18"
 
-  # [新] 回程路径。判定为"不翻墙"的流量从这里交还防火墙。
+  # 回程路径。判定为"不翻墙"的流量从这里交还防火墙。
   #
-  # 已定方案 B（TPROXY 全量 + mihomo DIRECT 出站），见 PLAN.md P2 决策门。
+  # 数据面采用 TPROXY 全量 + mihomo DIRECT 出站。
   # 机制：mihomo 判定为 DIRECT 的流量从其出站走本机默认路由，
   # 而默认路由的下一跳就是防火墙 —— 流量因此原路交回，由防火墙正常转发。
   #
   # 回程是 FORWARD 语义，不打 fwmark，因此**不会**被 TPROXY 二次劫持。
-  # 但必须在 nft 侧确认 FORWARD 链没有挂 TPROXY（见 PLAN.md P2 验证项）。
+  # 但必须在 nft 侧确认 FORWARD 链没有挂 TPROXY。
   return:
-    # [新] 回程下一跳 —— 指防火墙在同网段的地址。
+    # 回程下一跳 —— 指防火墙在同网段的地址。
     # install.sh 据此安装默认路由：ip route replace default via <gateway_ip> mtu <mtu> advmss <mtu-40>。
     gateway_ip: "10.255.255.1"
-    # [新] 默认路由出向 MTU 上限（默认 1400，同步下发 advmss=mtu-40），
+    # 默认路由出向 MTU 上限（默认 1400，同步下发 advmss=mtu-40），
     # 配合 net.ipv4.tcp_mtu_probing=1 规避企业出口隧道（PPPoE/VXLAN/GRE/SD-WAN）的 PMTUD 黑洞。
     # 填 0 关闭路由级 MTU/MSS 钳制。
     # mtu: 1400
-    # [新] 回程出口接口。方案 B 下回程复用 ingress_iface 即可（留空 = 用 entry 口），
+    # 回程出口接口。通常复用 ingress_iface（留空 = 用入口网卡），
     # 因为回程包由 TPROXY 后的 mihomo 发出，与入向引流是两条独立路径，
     # 不存在防火墙 PBR 二次命中问题 —— 前提是防火墙 PBR 指定了原入接口。
     iface: ""
@@ -98,24 +96,19 @@ data_plane:
     external_controller: "127.0.0.1:9090"
     secret: ""
 
-  # [不变] TUN 块保留但禁用。上游同样只靠 TPROXY —— TUN 的两种 stack 都会把
-  # 客户端源 IP 塌缩成 198.18.0.0，per-terminal 就废了。
-  tun:
-    enabled: false
-
-  # [不变] 必需。TPROXY 监听端口，保留真实客户端源 IP。
-  # 方案 B 下同样需要：被选中翻墙的那部分流量仍由 TPROXY 送进 mihomo。
+  # 必需。TPROXY 监听端口，保留真实客户端源 IP。
+  # 被选中翻墙的流量由 TPROXY 送进 mihomo。
   tproxy_port: 7893
 
   # ─────────────────────────────────────────────────────────────
   # 分流
   # ─────────────────────────────────────────────────────────────
   route:
-    # [不变] whitelist —— 只有白名单命中才翻墙，其余一律直连（交回防火墙）。
+    # whitelist —— 只有白名单命中才翻墙，其余一律直连（交回防火墙）。
     # 这个语义正好满足旁挂需求：规则最后一行 MATCH,DIRECT 就是兜底回程。
     mode: "whitelist"
 
-    # [新] 广告拦截。默认关；开启后在被引流网段全局生效，终端零配置。
+    # 广告拦截。默认关；开启后在被引流网段全局生效，终端零配置。
     #
     # 实现：在 CN 直连规则之前插入三行 `RULE-SET,<tag>,REJECT`，分别对应
     # 三份域名表（都由 scripts/stage.sh 随部署打包）：
@@ -134,7 +127,7 @@ data_plane:
     # 运行时可通过控制台「分流白名单 → 广告拦截」开关热切换（3–5 秒重载）。
     ad_block: false
 
-    # [新] 成人内容封禁。默认关；开启后在被引流网段全局生效，终端零配置。
+    # 成人内容封禁。默认关；开启后在被引流网段全局生效，终端零配置。
     #
     # 实现：与广告拦截同一位置（CN 直连之前）插入两条 REJECT：
     #   category-porn  MetaCubeX .mrs，编译后是 `+.domain`，覆盖主域及全部子域
@@ -156,42 +149,41 @@ data_plane:
     adult_block_allow: []
 
     whitelist:
-      # [不变] 域类白名单（geosite 标签）。命中后按 per-terminal 分配到出口。
+      # 域类白名单（geosite 标签）。命中后按 per-terminal 分配到出口。
       geosites:
         - "openai"
         - "anthropic"
         - "github"
         - "google-gemini"
-      # [不变] 直接列域名后缀。
+      # 直接列域名后缀。
       domain_suffix:
         - "claude.ai"
         # ... 按需补
-      # [新] 强制直连的域名后缀，先于分类池、广告/成人规则、CN 规则集和
+      # 强制直连的域名后缀，先于分类池、广告/成人规则、CN 规则集和
       # 上面的代理白名单。只改路由，不改 DNS；需固定国内 DoH 的后缀还要
       # 加到下方 fake_ip_skip_suffixes。不要列入仍应走机场的域名。
       direct_suffix: []
-      # [不变] IP 类白名单 —— 硬编码 IP 的应用（Telegram MTProto 等）。
+      # IP 类白名单 —— 硬编码 IP 的应用（Telegram MTProto 等）。
       # 走 no-resolve，**不依赖 DNS**，因此不受 DoH/嗅探失效影响。
-      # 方案 B 下这些 CIDR 会被静态灌进 nft 集合，同样不依赖 DNS。
+      # 这些 CIDR 会被静态灌进 nft 集合，同样不依赖 DNS。
       geoips: []
       ip_cidr: []
         # - "91.108.56.0/22"   # Telegram
   
   # ─────────────────────────────────────────────────────────────
-  # DNS —— 旁挂场景下角色变了（见 README §3）
+  # DNS
   # ─────────────────────────────────────────────────────────────
   dns:
-    # [改] 监听地址由 node.ingress_ip 决定（上游绑 tun0_gateway_ip）。
+    # 监听地址由 node.ingress_ip 决定。
     # 防火墙上把办公网段的 :53 引流到本机。
     listen: ""            # 留空 = 自动用 node.ingress_ip + ":53"
 
-    # [新] 透明劫持被导流过来的 DNS。默认 true。
+    # 透明劫持被导流过来的 DNS。默认 true。
     #
     # 终端**不改 DNS**，继续用 223.5.5.5 / 119.29.29.29 / 运营商 DNS。
     # 防火墙 PBR 把这些 53 端口查询导到本机后，iproute.sh 在 nat PREROUTING
     # 把「目的端口 53、目的地址非本机」的 UDP/TCP DNAT 到 ingress_ip:53
     # （mihomo）；conntrack 把应答源地址改回终端问的那个 DNS，终端无感。
-    # 与 OpenClash/ShellCrash 的 DNS 劫持、sing-box hijack-dns 同一模型。
     #
     # 关掉（false）的后果：被导过来的 DNS 不处理，按默认路由交还防火墙后
     # 又被导回来，成环直到 TTL 耗尽 —— 被导流终端完全无法解析。
@@ -201,13 +193,11 @@ data_plane:
     # 不覆盖：DoT(853)/DoH(443) 加密 DNS —— 这类终端退回 SNI 嗅探分流。
     hijack: true
 
-    # redir-host 是代码里写死的（internal/mihomo/dns.go），**没有开关** ——
-    # 这里曾经写了一行 enhanced_mode，但 schema 里不存在该字段，一直被静默
-    # 忽略。留着只会让人以为能改。办公网里 NAS/打印机/监控/内网业务系统
-    # 大量靠纯 IP 或内网域名直连，fake-ip 的 filter 会变成无底洞；上游
-    # 2026-07-06 从 fake-ip 切回 redir-host，血泪在此。
-  
-    # [不变] 国内外 DoH 上游。
+    # redir-host 是代码里写死的（internal/mihomo/dns.go），**没有开关**。
+    # 办公网里的 NAS、打印机、监控和内网业务系统大量靠纯 IP 或内网域名
+    # 直连；使用真实 IP 可以避免 fake-ip 映射影响这些流量。
+
+    # 国内外 DoH 上游。
     #
     # ⚠️ 海外上游必须带 `#<组名>`（这里用 out）。mihomo 的 DNS 客户端默认
     # **直连**拨上游；只有 URL fragment 指定了代理/组名才会走隧道。
@@ -220,19 +210,15 @@ data_plane:
       - "https://1.1.1.1/dns-query#dns-out"
       - "https://8.8.8.8/dns-query#dns-out"
     bootstrap_resolver: "udp://119.29.29.29"
-  
-    # [改] 上游的内网后缀 → 办公网内网后缀。这些域走 CN DoH 解析，避免
-    # 默认的 proxyDoH（海外）拿不到内网记录。
-    #
-    # 注意：字段名沿用了上游的 fake_ip_skip_suffixes，但**语义与 fake-ip 无关** ——
-    # redir-host 模式下没有 fake-ip 可跳过（见上方 enhanced_mode 注释）。
-    # 它当前的唯一作用是喂给 nameserver-policy，让这些内网后缀走 CN DoH。
-    # 上游保留了历史命名，本项目同样保留以避免无谓的 schema 变动。
+
+    # 办公网内网后缀。这些域走 CN DoH 解析，避免默认的 proxyDoH（海外）
+    # 拿不到内网记录。redir-host 模式下 fake_ip_skip_suffixes 仅作为
+    # nameserver-policy 的后缀列表使用，与 fake-ip 无关。
     fake_ip_skip_suffixes:
       - "corp.example.com"
       - "internal.example.com"
 
-    # [新] 预热白名单域名的 DNS 缓存（预加载，不是解析策略）。
+    # 预热白名单域名的 DNS 缓存（预加载，不是解析策略）。
     #
     # 为什么需要：白名单域名经 proxy_doh 跨境解析，冷查 0.24–1.2s，缓存
     # 命中 ~0ms；而 mihomo 的每一次 PUT /configs（评分器换池、订阅刷新）
@@ -261,7 +247,7 @@ data_plane:
     preload_interval: "5m"
 
 # ─────────────────────────────────────────────────────────────
-# 出口池 —— [不变] 完全沿用上游
+# 出口池
 # ─────────────────────────────────────────────────────────────
 # node_pattern 属于 data_plane.url_test（它决定哪些机场节点进 default-pool），
 # 不是 node_qualify 的字段 —— 见文件上方 data_plane 块。
@@ -281,7 +267,7 @@ node_qualify:
 
 pools:
   # 命名池。旧池只写 requires_passing / rule_sets：它是 default-pool 的
-  # probe-gated 子集，行为与上游一致。
+  # probe-gated 子集。
   #
   # 「分类池」：只要出现 node_pattern / size / per_terminal /
   # domain_suffix 任一字段，这个池就拥有自己的候选集和路由，与全局
@@ -318,11 +304,11 @@ pools:
   []
 
 load_balance:
-  # [不变] 一个终端一个出口 IP，避免 Cloudflare / OpenAI 风控。
+  # 一个终端一个出口 IP，避免 Cloudflare / OpenAI 风控。
   per_terminal: true
 
 # ─────────────────────────────────────────────────────────────
-# 自检与降级 —— [新] 本项目的核心增量
+# 自检与降级
 # ─────────────────────────────────────────────────────────────
 #
 # 关于下面几个 bool 字段的取值语义：yaml 无法区分「键省略」与「显式 false」，
@@ -350,7 +336,6 @@ watchdog:
     # 数据面规则在位。省略 = 开。
     # ⚠️ 不重复实现 —— 直接消费 internal/dataplane/assert.go 的现有状态。
     # assert.go 每 30s 断言规则并做定点自修复，watchdog 只读它的结论。
-    # 两者分工见 CHANGES-FROM-UPSTREAM.md §六。
     dataplane_rules: true
     # 出口池里至少 N 个节点健康（复用 NodeScorer 状态）。
     # 省略 = 1；显式写 0 则关闭该项检查。
@@ -406,19 +391,19 @@ watchdog:
   # true  时：判定不健康 → 摘掉探活地址 → 防火墙 IP-Link Down → PBR 失效 → 回落直连
   auto_failover: false
 
-  # [改] 告警沿用上游飞书通路。
+  # 状态变化时通过飞书告警。
   notify_on_state_change: true
 
 # ─────────────────────────────────────────────────────────────
-# 容量基线 —— [不变]
+# 容量基线
 # ─────────────────────────────────────────────────────────────
 capacity:
-  # 2026-06-07 压测基线（见 memory: stress-baseline-2026-06-07）
+  # 2026-06-07 压测基线。
   sustained_max_users: 50
   degraded_max_users: 150
 
 # ─────────────────────────────────────────────────────────────
-# 跨境访问日志 —— [新] 见 docs/design-crossborder-access-log.md
+# 跨境访问日志 —— 见 docs/design-crossborder-access-log.md
 # ─────────────────────────────────────────────────────────────
 #
 # 每条经机场节点出墙的连接（以及经海外节点的拨号失败）发一条 JSON 记录到
@@ -439,7 +424,7 @@ xborder_log:
   queue_size: 10000        # 内存队列；满了丢最旧的，接收端表现为 seq 跳号
 
 # ─────────────────────────────────────────────────────────────
-# VIP 标记 + 终端出口钉住 —— [新] 见 docs/api.md
+# VIP 标记 + 终端出口钉住 —— 见 docs/api.md
 # ─────────────────────────────────────────────────────────────
 #
 # vip：纯展示分类，控制台用它把 VIP 节点和普通节点分开。两个选择器取并集：

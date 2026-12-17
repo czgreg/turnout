@@ -25,7 +25,6 @@ func newTestRenderer(t *testing.T) *Renderer {
 		IngressIP:    "10.1.2.1",
 		EgressIface:  "ens18",
 	})
-	r.cfg.TUN.Enabled = true
 	return r
 }
 
@@ -106,7 +105,7 @@ func TestRenderer_OverseasMode(t *testing.T) {
 
 	// Top-level keys
 	for _, k := range []string{"mode", "log-level", "external-controller",
-		"mixed-port", "dns", "tun", "sniffer", "proxies", "proxy-groups",
+		"mixed-port", "dns", "sniffer", "proxies", "proxy-groups",
 		"rule-providers", "rules"} {
 		if _, ok := doc[k]; !ok {
 			t.Errorf("missing top-level key %q", k)
@@ -179,19 +178,6 @@ func TestRenderer_OverseasMode(t *testing.T) {
 	}
 	if _, ok := rp["geosite-cn"]; !ok {
 		t.Error("rule-providers missing geosite-cn")
-	}
-
-	// TUN
-	tun, _ := doc["tun"].(map[string]any)
-	if tun["enable"] != true {
-		t.Errorf("tun.enable = %v, want true", tun["enable"])
-	}
-	if tun["auto-route"] != false {
-		t.Error("tun.auto-route MUST be false (turnout-nft manages routing)")
-	}
-	dev, _ := tun["device"].(string)
-	if len(dev) > 15 {
-		t.Errorf("tun.device %q too long (%d > 15 IFNAMSIZ-1)", dev, len(dev))
 	}
 }
 
@@ -405,14 +391,12 @@ func TestRenderer_RedirHostNoFakeIP(t *testing.T) {
 	}
 }
 
-// TestRenderer_SnifferEnabled guards the production fix from 2026-06-06:
-// without sniffer, Chrome's DoH-acquired real IPs reach mihomo's TUN as raw
-// IPs, geosite rules don't match, and load-balance hashes by dst IP — so a
-// single Google session spreads across multiple proxy nodes and trips
-// Google's session-anomaly response (the "Use secure DNS" diagnostic).
-// sing-box has had the equivalent (sniff + sniff_override_destination) since
-// day one. This test pins the sniffer block on so a future cleanup pass
-// can't regress it silently.
+// TestRenderer_SnifferEnabled guards domain classification for client-side
+// DoH: Chrome's DoH-acquired real IPs reach the TPROXY inbound as raw IPs,
+// geosite rules don't match without sniffing, and load-balance hashes by dst
+// IP — so a single Google session can spread across multiple proxy nodes.
+// This test pins the sniffer block on so a future cleanup pass can't regress
+// it silently.
 func TestRenderer_SnifferEnabled(t *testing.T) {
 	r := newTestRenderer(t)
 	body, err := r.Write(sampleOutbounds())
@@ -669,12 +653,10 @@ func TestRenderer_PoolMembersOverride(t *testing.T) {
 // TestRenderer_PerTerminal covers "one terminal, one egress": with
 // load_balance.per_terminal + whitelist, domain whitelist hits dispatch to
 // the perterm sub-rule, which slices the client subnet per-/32 to default-pool
-// members. IP whitelist stays on `out`. Also checks gvisor stack flips when
-// requested.
+// members. IP whitelist stays on `out`.
 func TestRenderer_PerTerminal(t *testing.T) {
 	r := newTestRenderer(t)
 	r.cfg.URLTest.NodePattern = `美国|🇺🇸|\bUS`
-	r.cfg.TUN.Stack = "gvisor"
 	r.cfg.Route.Mode = "whitelist"
 	r.cfg.Route.Whitelist = config.WhitelistConfig{
 		Geosites: config.StringList{"geosite-openai"},
@@ -691,15 +673,6 @@ func TestRenderer_PerTerminal(t *testing.T) {
 	var doc map[string]any
 	if err := yaml.Unmarshal(body, &doc); err != nil {
 		t.Fatalf("invalid yaml: %v\n%s", err, body)
-	}
-
-	// gvisor stack + mtu 1500
-	tun, _ := doc["tun"].(map[string]any)
-	if tun["stack"] != "gvisor" {
-		t.Errorf("tun.stack = %v, want gvisor", tun["stack"])
-	}
-	if tun["mtu"] != 1500 {
-		t.Errorf("tun.mtu = %v, want 1500 under gvisor", tun["mtu"])
 	}
 
 	// whitelist domain hit → SUB-RULE,(RULE-SET,geosite-openai),perterm

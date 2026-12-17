@@ -3,7 +3,6 @@
 # Prerequisites (one-time setup):
 #   1. Register a GitLab Runner on the internal network (10.0.0.x subnet).
 #      The runner needs: Go, ssh-client. Tag it `internal`.
-#      See: docs/ops.md — "Register CI Runner"
 #
 #   2. Mirror this repo to GitLab (or use GitLab as primary remote):
 #      git remote add gitlab http://<gitlab>/czgreg/turnout-gateway.git
@@ -63,19 +62,9 @@ build:
     when: on_success
 
 # ---------------------------------------------------------------------------
-# No deploy stage — deliberately.
-#
-# This file used to end with two deploy jobs. deploy-staging auto-deployed
-# every main commit to node 89, which was decommissioned 2026-08-31.
-# deploy-production was manual-only against the production node. Both were
-# removed once 89 went away and the operator confirmed CI deploys are no
-# longer wanted: shipping to production stays a local, deliberate
-# `make deploy NODE=<user>@<host>` / `make redeploy NODE=<user>@<host>`,
-# not a button in a web UI. `redeploy` in particular pulls the node's own
-# gateway.yaml before staging, which is what keeps a deploy from overwriting
-# per-node `subscriptions:` (see CLAUDE.md) — a CI job building from repo
-# state has no equivalent safeguard.
-#
-# To restore CI deploys, re-add a `deploy` stage plus a job with its own
-# host variable and a DEPLOY_SSH_KEY masked variable.
+# No deploy stage — deliberately. Shipping to production stays a local,
+# operator-driven `make deploy NODE=<user>@<host>` or
+# `make redeploy NODE=<user>@<host>`. `redeploy` pulls the node's own
+# gateway.yaml before staging, which keeps a deploy from overwriting
+# per-node `subscriptions:` (see CLAUDE.md).
 # ---------------------------------------------------------------------------

@@ -1,34 +1,32 @@
 // assert.go — periodic data-path assertion + self-repair.
 //
-// Why this exists (upstream outage, 2026-08-12; ~1h43m of dead proxy traffic.
-// The identifiers below are genericized, but the failure mechanism is verbatim
-// because it is the reason every check in this file exists):
+// Why this exists (a past outage caused ~1h43m of dead proxy traffic):
 //
-//   An unattended systemd upgrade restarted systemd-networkd.
-//   networkd defaults ManageForeignRoutingPolicyRules=yes, which flushes every
-//   policy rule not declared in a .network file EXCEPT rules with
-//   "proto kernel". Our `ip rule add fwmark 0x44 lookup 101 pref 101` is
-//   proto unspec, so it was deleted. Routing table 101 survived, because
-//   networkd's foreign ROUTE cleanup is per-link and `lo` is unmanaged.
+//	An unattended systemd upgrade restarted systemd-networkd.
+//	networkd defaults ManageForeignRoutingPolicyRules=yes, which flushes every
+//	policy rule not declared in a .network file EXCEPT rules with
+//	"proto kernel". Our `ip rule add fwmark 0x44 lookup 101 pref 101` is
+//	proto unspec, so it was deleted. Routing table 101 survived, because
+//	networkd's foreign ROUTE cleanup is per-link and `lo` is unmanaged.
 //
-//   With the rule gone, TPROXY still marked packets and still set skb->sk,
-//   but the post-TPROXY route lookup fell through to `main` -> the default
-//   route -> RTN_UNICAST -> ip_forward. Packets left the box carrying the
-//   client's source address and never reached mihomo's tproxy socket. In the
-//   whole window only two destination classes still worked: the subnet
-//   broadcast (RTN_BROADCAST from main) and the node's own address (RTN_LOCAL
-//   from local) — 61 connections total, versus ~2700 per 10min before.
+//	With the rule gone, TPROXY still marked packets and still set skb->sk,
+//	but the post-TPROXY route lookup fell through to `main` -> the default
+//	route -> RTN_UNICAST -> ip_forward. Packets left the box carrying the
+//	client's source address and never reached mihomo's tproxy socket. In the
+//	whole window only two destination classes still worked: the subnet
+//	broadcast (RTN_BROADCAST from main) and the node's own address (RTN_LOCAL
+//	from local) — 61 connections total, versus ~2700 per 10min before.
 //
-//   Nothing noticed for 103 minutes. /healthz was a hardcoded {"ok": true},
-//   and engine_ok only pinged mihomo's clash API, which traverses no part of
-//   the TPROXY path. turnout-nft.service is Type=oneshot +
-//   RemainAfterExit=yes, so its ExecStart can never re-run on its own — it is
-//   structurally unable to notice or repair the loss.
+//	Nothing noticed for 103 minutes. /healthz was a hardcoded {"ok": true},
+//	and engine_ok only pinged mihomo's clash API, which traverses no part of
+//	the TPROXY path. turnout-nft.service is Type=oneshot +
+//	RemainAfterExit=yes, so its ExecStart can never re-run on its own — it is
+//	structurally unable to notice or repair the loss.
 //
-//   The bypass role makes this failure mode WORSE, not better: here the
-//   post-TPROXY lookup falling through to the default route means the packet
-//   is handed to the FIREWALL rather than dropped, so it looks like normal
-//   egress to the client while every proxied flow silently fails to tunnel.
+//	The bypass role makes this failure mode WORSE, not better: here the
+//	post-TPROXY lookup falling through to the default route means the packet
+//	is handed to the FIREWALL rather than dropped, so it looks like normal
+//	egress to the client while every proxied flow silently fails to tunnel.
 //
 // The root cause is fixed on the node by
 // /etc/systemd/networkd.conf.d/10-keep-turnout-rules.conf
@@ -155,15 +153,12 @@ type Asserter struct {
 }
 
 // NewAsserter builds an Asserter for the given data-path parameters.
-// tproxyPort <= 0 or an empty clientSubnet disables the asserter entirely
-// (returns nil) — those mean gateway.yaml has no TPROXY data path to
-// assert, and asserting nothing is better than repairing into port 0.
+// An empty clientSubnet or ingressIface, or tproxyPort <= 0, disables the
+// asserter entirely: without a complete TPROXY data path there is nothing
+// safe to assert or repair.
 func NewAsserter(clientSubnet, ingressIface string, tproxyPort int, dnsHijack bool) *Asserter {
-	if clientSubnet == "" || tproxyPort <= 0 {
+	if clientSubnet == "" || ingressIface == "" || tproxyPort <= 0 {
 		return nil
-	}
-	if ingressIface == "" {
-		ingressIface = "tun0"
 	}
 	return &Asserter{
 		clientSubnet: clientSubnet,
@@ -355,7 +350,7 @@ func (a *Asserter) checkRouteLocal(ctx context.Context) CheckResult {
 }
 
 // checkPreroutingJump asserts mangle PREROUTING still jumps client
-// traffic into LEAP_TPROXY. Uses iptables-save rather than `nft list`:
+// traffic into the turnout TPROXY chain. Uses iptables-save rather than `nft list`:
 // nft folds the TPROXY action into a comment, which previously caused a
 // misread of intact rules as broken.
 func (a *Asserter) checkPreroutingJump(ctx context.Context) CheckResult {

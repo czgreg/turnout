@@ -72,9 +72,8 @@ func main() {
 			HTTPListen:  "0.0.0.0:1081",
 		}
 		rcfg.ApplyDefaults()
-		// No NodeConfig — selftest renders in lab mode (no TUN, no DNS-
-		// direct inbound). Output still passes `mihomo -t` for static
-		// validation.
+		// No NodeConfig — selftest renders in lab mode without the node's
+		// DNS listener. Output still passes `mihomo -t` for static validation.
 		data, err := mihomo.NewRenderer(rcfg).Write(allOutbounds)
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "render error: %v\n", err)
