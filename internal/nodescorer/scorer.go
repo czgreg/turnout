@@ -17,7 +17,6 @@ package nodescorer
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"log/slog"
 	"math"
@@ -212,6 +211,7 @@ type Scorer struct {
 	apiSecret   string
 	probeURL    string // same URL mihomo uses for url-test
 	renderer    Renderer
+	inventory   *subscribe.Manager
 	subscribe   func() []subscribe.Outbound // live outbounds from subscribe.Manager
 
 	mu      sync.RWMutex
@@ -2724,6 +2724,10 @@ func (s *Scorer) updateThroughput(ctx context.Context, proxies map[string]map[st
 	return result
 }
 
+// SetInventory must be called before Run. Scoring and publication use
+// different snapshots; only the latter may authorize an engine reload.
+func (s *Scorer) SetInventory(m *subscribe.Manager) { s.inventory = m }
+
 func (s *Scorer) hotReload(ctx context.Context, defaultPool, routingMembers []string, poolMembers map[string][]string, backups map[string]map[string][]string) {
 	if s.renderer == nil {
 		return
@@ -2739,23 +2743,26 @@ func (s *Scorer) hotReload(ctx context.Context, defaultPool, routingMembers []st
 		s.lastDefaultPoolRendered = nil
 		s.mu.Unlock()
 	}
-	outbounds := s.subscribe()
-	if len(outbounds) == 0 {
-		// Never publish a config with no proxies (see the same guard in
-		// score()); re-arm so the next round renders once outbounds exist.
-		fail("nodescorer: re-render skipped", errors.New("no subscription outbounds loaded"))
-		return
+	publish := func(inv subscribe.Inventory) error {
+		if inv.Editing || inv.Unavailable || len(inv.Out) == 0 {
+			return subscribe.ErrUnavailable
+		}
+		data, err := s.renderer.RenderWithPools(inv.Out, defaultPool, routingMembers, poolMembers, backups)
+		if err != nil {
+			return fmt.Errorf("render: %w", err)
+		}
+		if err := writeAtomic(s.renderer.Path(), data); err != nil {
+			return fmt.Errorf("write: %w", err)
+		}
+		return s.mihomoHotReload(ctx)
 	}
-	data, err := s.renderer.RenderWithPools(outbounds, defaultPool, routingMembers, poolMembers, backups)
+	var err error
+	if s.inventory != nil {
+		err = s.inventory.WithInventory(publish)
+	} else {
+		err = publish(subscribe.Inventory{Out: s.subscribe()})
+	}
 	if err != nil {
-		fail("nodescorer: re-render failed", err)
-		return
-	}
-	if err := writeAtomic(s.renderer.Path(), data); err != nil {
-		fail("nodescorer: write config failed", err)
-		return
-	}
-	if err := s.mihomoHotReload(ctx); err != nil {
 		fail("nodescorer: hot-reload failed", err)
 		return
 	}

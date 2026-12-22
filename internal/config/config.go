@@ -37,6 +37,7 @@ type Config struct {
 	// candidate, applies the thresholds + probe checks, and hot-reloads
 	// mihomo when the qualified set changes.
 	NodeQualify NodeQualifyConfig `yaml:"node_qualify"`
+	Takeover    TakeoverConfig    `yaml:"takeover,omitempty"`
 
 	// Pools lists named select groups that get rendered alongside the
 	// default default-pool. Each pool is gated by `requires_passing` (probe
@@ -1516,6 +1517,9 @@ func Load(path string) (*Config, error) {
 	}
 	// Both run after validatePools: a terminal pin may name a class pool,
 	// and validatePools is what rejects duplicate/unnamed ones.
+	if err := c.validateTakeover(); err != nil {
+		return nil, err
+	}
 	if err := c.validateVIP(); err != nil {
 		return nil, err
 	}

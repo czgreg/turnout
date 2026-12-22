@@ -64,8 +64,14 @@ func main() {
 		WithNode(cfg.Node).
 		WithSubscriptions(cfg.Subscriptions).
 		WithPools(cfg.Pools).
+		WithTerminalPins(cfg.TerminalPins).
 		WithLoadBalance(cfg.LoadBalance.PerTerminal)
-	body, err := r.Write(mgr.AllOutbounds())
+	var body []byte
+	if cfg.Takeover.Enabled {
+		body, _, err = r.Compile(mgr.AllOutbounds(), nil)
+	} else {
+		body, err = r.RenderOnly(mgr.AllOutbounds())
+	}
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "render:", err)
 		os.Exit(1)

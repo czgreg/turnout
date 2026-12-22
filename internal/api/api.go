@@ -19,6 +19,7 @@ import (
 	"github.com/turnout-gateway/turnout-gateway/internal/notify"
 	"github.com/turnout-gateway/turnout-gateway/internal/rulesets"
 	"github.com/turnout-gateway/turnout-gateway/internal/subscribe"
+	"github.com/turnout-gateway/turnout-gateway/internal/takeover"
 	"github.com/turnout-gateway/turnout-gateway/internal/watchdog"
 	"github.com/turnout-gateway/turnout-gateway/internal/xborder"
 )
@@ -150,6 +151,14 @@ type Server struct {
 	refreshing bool
 }
 
+func (s *Server) takeoverActive() bool {
+	if s.deps.Cfg != nil && s.deps.Cfg.Takeover.Enabled {
+		return true
+	}
+	owner, ok := s.deps.Renderer.(interface{ TakeoverStatus() takeover.Status })
+	return ok && owner.TakeoverStatus().Enabled
+}
+
 func NewServer(deps Deps) *Server {
 	mux := http.NewServeMux()
 	s := &Server{deps: deps, egress: newEgressCache(), seenTerminals: newTerminalSeen(terminalSeenWindow)}
@@ -165,6 +174,13 @@ func NewServer(deps Deps) *Server {
 	mux.HandleFunc("GET /api/auth/check", s.auth(s.handleAuthCheck))
 	mux.HandleFunc("GET /api/auth/me", s.auth(s.handleAuthMe))
 	mux.HandleFunc("PUT /api/auth/credentials", s.auth(s.handleAuthCredentials))
+	mux.HandleFunc("GET /api/takeover/status", s.auth(func(w http.ResponseWriter, r *http.Request) {
+		if owner, ok := s.deps.Renderer.(interface{ TakeoverStatus() takeover.Status }); ok {
+			writeJSON(w, http.StatusOK, owner.TakeoverStatus())
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]bool{"enabled": false})
+	}))
 	mux.HandleFunc("GET /api/watchdog/status", s.auth(s.handleWatchdogStatus))
 	mux.HandleFunc("GET /api/status", s.auth(s.handleStatus))
 	mux.HandleFunc("GET /api/nodes", s.auth(s.handleNodes))
@@ -522,24 +538,13 @@ func (s *Server) handleRefresh(w http.ResponseWriter, r *http.Request) {
 // RunRefresh is the full subscribe → render → reload flow, exposed so main()
 // can also trigger it on startup or on a timer.
 //
-// Failures inside Refresh (per-subscription fetch / parse errors, transient
-// airport RSTs, UA mismatches, even all-subs-zero outcomes) are warn-only.
-// Reasons:
-//   - Mutation handlers (POST/PUT/DELETE /api/subscriptions) call RunRefresh
-//     AFTER the on-disk yaml has already been persisted. Reporting 5xx because
-//     the post-mutate refresh hit transient errors makes the API caller think
-//     the operation failed when it actually succeeded — observed during DELETE
-//     on 2026-06-07 when removing the last bad subscription left the remaining
-//     ones in a momentary RST window and we returned 500.
-//   - Empty `all` outbounds is a valid steady state: the mihomo renderer's
-//     empty-pool fallback emits a DIRECT-only config that loads cleanly.
-//     Operators recovering from "all subs broken" want the data plane to
-//     stay alive, not refuse to render.
-//
-// Hard errors (returned to caller) are reserved for problems caused by THIS
-// refresh that the caller can act on: render failure, mihomo reload failure.
+// A partial result can still be published. Each publisher resolves the latest
+// inventory under the commit lock; download order is not publication order.
 func RunRefresh(ctx context.Context, mgr *subscribe.Manager, r Renderer, c *dataplane.Controller, n *notify.Notifier) error {
 	results, err := mgr.Refresh(ctx)
+	if errors.Is(err, subscribe.ErrSuperseded) {
+		return err
+	}
 	if err != nil {
 		slog.Warn("subscribe refresh had errors", "err", err)
 	}
@@ -549,17 +554,34 @@ func RunRefresh(ctx context.Context, mgr *subscribe.Manager, r Renderer, c *data
 		slog.Info("subscribe: nodes excluded by node_exclude_pattern", "count", len(ex), "nodes", ex)
 	}
 	if len(results) == 0 {
-		slog.Warn("subscribe: no subscription produced nodes — rendering DIRECT-only fallback",
+		slog.Warn("subscribe: no subscription produced nodes",
 			"results", len(results), "outbounds", len(all))
 	}
-	if _, err := r.Write(all); err != nil {
-		return fmt.Errorf("render: %w", err)
+	if err := publish(ctx, mgr, r, c); err != nil {
+		return err
 	}
 	slog.Info("subscribe refreshed", "subscriptions", len(results), "nodes", len(all))
-	if err := c.Reload(ctx, r.Path()); err != nil {
-		return fmt.Errorf("reload: %w", err)
-	}
 	return nil
+}
+
+func publish(ctx context.Context, mgr *subscribe.Manager, r Renderer, c *dataplane.Controller) error {
+	if owner, ok := r.(interface {
+		Publish(context.Context, []subscribe.Outbound) error
+	}); ok {
+		return owner.Publish(ctx, nil)
+	}
+	return mgr.WithInventory(func(inv subscribe.Inventory) error {
+		if inv.Unavailable || inv.Editing {
+			return subscribe.ErrUnavailable
+		}
+		if _, err := r.Write(inv.Out); err != nil {
+			return fmt.Errorf("render: %w", err)
+		}
+		if err := c.Reload(ctx, r.Path()); err != nil {
+			return fmt.Errorf("reload: %w", err)
+		}
+		return nil
+	})
 }
 
 // emitSubscriptionHealth turns per-subscription Refresh outcomes into one

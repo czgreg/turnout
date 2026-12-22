@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"sort"
 	"strconv"
+	"strings"
 	"sync/atomic"
 	"time"
 )
@@ -22,6 +23,7 @@ type Options struct {
 	APIAddr      string
 	Secret       string
 	Hostname     string
+	UnitPool     func(string) string
 	Pools        []string // configured named pool names (excluding default-pool)
 	PollInterval time.Duration
 	Emit         func(Record)
@@ -361,6 +363,26 @@ func (c *Collector) poll(ctx context.Context) {
 	}
 }
 
+func (c *Collector) routePool(group string, chain []string) string {
+	if !strings.HasPrefix(group, "ta-u-") {
+		return poolOf(group, c.pools)
+	}
+	pool := ""
+	if c.o.UnitPool != nil {
+		pool = c.o.UnitPool(group)
+	}
+	if len(chain) >= 3 {
+		pair := poolOf(chain[len(chain)-2], c.pools)
+		if pool == "" {
+			return pair
+		}
+		if pair != "" && pair != pool {
+			return ""
+		}
+	}
+	return pool
+}
+
 func (c *Collector) newTracked(ac *apiConn, now time.Time) *trackedConn {
 	md := &ac.Metadata
 	sport, _ := strconv.Atoi(md.SourcePort)
@@ -389,7 +411,7 @@ func (c *Collector) newTracked(ac *apiConn, now time.Time) *trackedConn {
 		Dst:  DstFields{Host: host, SniffHost: md.SniffHost, IP: md.DestinationIP, Port: dport},
 		Route: RouteFields{
 			Rule: ac.Rule, RulePayload: ac.RulePayload,
-			Pool: poolOf(group, c.pools), Group: group,
+			Pool: c.routePool(group, ac.Chains), Group: group,
 			Chains: append([]string(nil), ac.Chains...),
 		},
 		Egress:  EgressFields{Node: node, Region: regionOf(node)},
@@ -426,7 +448,7 @@ func (c *Collector) lineBase(l logLine, at time.Time) Record {
 		Dst: DstFields{Host: l.host, Port: l.key.dstPort},
 		Route: RouteFields{
 			Rule: l.rule, RulePayload: l.rulePayload,
-			Pool: poolOf(l.group, c.pools), Group: l.group,
+			Pool: c.routePool(l.group, nil), Group: l.group,
 		},
 		Collect: CollectFields{Logged: true},
 	}

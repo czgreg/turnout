@@ -49,6 +49,10 @@ func (s *Server) handlePoolRollback(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
+	if s.takeoverActive() {
+		http.Error(w, "legacy pool rollback disabled during takeover", http.StatusConflict)
+		return
+	}
 	dto := rollbackDTO{Steps: 1, QuarantineSeconds: 3600}
 	if r.ContentLength > 0 {
 		if err := json.NewDecoder(r.Body).Decode(&dto); err != nil {

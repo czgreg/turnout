@@ -378,6 +378,9 @@ func pinnedIPs(pins map[string]string) []string {
 // [primary, secondary] pair — many units share a pair and therefore share
 // a group. Rules are cheap; health-checked groups are not.
 func (r *Renderer) perTerminalSlicesFor(members []string, alts map[string][]string, groupPrefix, fallbackGroup string, pins map[string]string) []string {
+	if r.topology != nil {
+		return r.topology.rules[fallbackGroup]
+	}
 	// Need at least perTerminalFallbackDepth members to form a useful
 	// fallback chain. Callers check the same condition before emitting the
 	// SRC-IP rules, so the two never diverge.

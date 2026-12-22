@@ -121,6 +121,8 @@ type Renderer struct {
 	// inside the render call and never sees concurrent access; it just
 	// uses the mutex via the publish step at the end.
 	stateMu *sync.RWMutex
+	// Non-nil only on the private render snapshot of a takeover publication.
+	topology *Topology
 }
 
 // WithLoadBalance sets the load-balance behavior. perTerminal=true emits
@@ -258,7 +260,7 @@ func (r *Renderer) SetFakeIPSkip(suffixes []string) {
 // terminal lags hot-reloads — observed 2026-06-09 with stale cyberguard
 // primary returned for terminals after pool moved to ctc-02.
 func (r *Renderer) RenderWithPools(outbounds []subscribe.Outbound, defaultPool, routingMembers []string, poolMembers map[string][]string, backups map[string]map[string][]string) ([]byte, error) {
-	clone := *r
+	clone := r.snapshot()
 	clone.qualifiedOverride = defaultPool
 	clone.routingMembers = routingMembers
 	clone.poolMembers = poolMembers
@@ -312,7 +314,8 @@ func (r *Renderer) Path() string { return r.cfg.ConfigPath }
 // Safe to call when you need the rendered YAML for inspection or temp-path
 // validation without touching the production config.
 func (r *Renderer) RenderOnly(outbounds []subscribe.Outbound) ([]byte, error) {
-	doc := r.build(outbounds)
+	snapshot := r.snapshot()
+	doc := snapshot.build(outbounds)
 	return yaml.Marshal(doc)
 }
 
@@ -426,4 +429,12 @@ func defaultIfEmpty(v, def string) string {
 		return def
 	}
 	return v
+}
+
+func (r *Renderer) snapshot() Renderer {
+	r.stateMu.RLock()
+	snapshot := *r
+	r.stateMu.RUnlock()
+	snapshot.stateMu = &sync.RWMutex{}
+	return snapshot
 }

@@ -14,6 +14,7 @@ package dataplane
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -156,12 +157,18 @@ func (c *Controller) notifyReload() {
 	}
 }
 
-// hotReload PUTs to mihomo's clash-api /configs?force=true endpoint with
-// the on-disk config path. force=true tells mihomo to drop its current
-// state and load the new file; established proxy flows are kept where
-// possible. Returns error so caller can fall back to systemctl restart.
+// Apply never restarts the engine on an ambiguous write. The publisher must
+// read the applied generation back before committing its state.
+func (c *Controller) Apply(ctx context.Context, path string) error {
+	if err := c.hotReload(ctx, path); err != nil {
+		return err
+	}
+	c.notifyReload()
+	return nil
+}
+
 func (c *Controller) hotReload(ctx context.Context, configPath string) error {
-	body := []byte(`{"path":"` + configPath + `"}`)
+	body, _ := json.Marshal(map[string]string{"path": configPath})
 	url := "http://" + c.api.ExternalController + "/configs?force=true"
 	req, err := http.NewRequestWithContext(ctx, http.MethodPut, url, bytes.NewReader(body))
 	if err != nil {

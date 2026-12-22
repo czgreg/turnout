@@ -198,6 +198,17 @@ curl -s -b cookiejar https://<node-ip>:18080/api/status --cacert /var/lib/turnou
 
 ---
 
+## GET /api/takeover/status
+
+沿用控制台登录会话。未启用时 `enabled` 为 `false`。关闭接管但尚未确认旧拓扑时仍返回 `enabled: true` 和等待原因。
+
+- `generation` 是控制器当前管理的拓扑标记。`recovering_topology: true` 表示安装结果待对账，或引擎已加载但转发验收尚未通过。此时不发起性能试切；确认正在运行且合规的拓扑仍可执行故障救援。`units` 是选择器总数，`active_units` 是最近五分钟观察到的活跃单元数。`dns_node` 表示最近通过实际 DoH 检查的默认池出口。
+- `trial_unit` 为性能试切单元，`recovering_units` 为待确认的硬故障、备用修复或恢复事务数。`reserved_bytes` 为本 UTC 日已预留的质量检测额度，含试切后的复核。
+- `last_check`、`last_error`、`last_event` 分别表示最近检查、错误和调度动作。`publish_error` 单独保留最近一次发布错误，旧代继续运行不会把它清掉。拓扑已确认不等于所有业务可用。
+- 接管时 `/api/status` 的 `pool_total`、`pool_size`、`pool_eligible` 只统计默认池候选、已分配主节点和通过存活门槛的候选，不混入分类专属节点。`/api/watchdog/status` 的出口检查中 `unknown` 不是失败；`collecting` 表示同一 `generation` 仍在收集本轮证据。
+
+接管模式下只有 `out` 和 `pin` 允许通过 `/api/proxies/select` 手动选择，旧 `/api/pool/rollback` 不可用（409）。单终端钉住仍通过 `/api/pool/terminal` 配置。运行约束及自动故障恢复见 [接管运行说明](takeover.md)。
+
 ## GET /api/status
 
 ```json
