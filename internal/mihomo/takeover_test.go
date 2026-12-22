@@ -2,12 +2,13 @@ package mihomo
 
 import (
 	"fmt"
-	"github.com/turnout-gateway/turnout-gateway/internal/config"
-	"github.com/turnout-gateway/turnout-gateway/internal/subscribe"
-	"gopkg.in/yaml.v3"
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/turnout-gateway/turnout-gateway/internal/config"
+	"github.com/turnout-gateway/turnout-gateway/internal/subscribe"
+	"gopkg.in/yaml.v3"
 )
 
 func TestTakeoverInventoryLimitsAndOrder(t *testing.T) {
@@ -36,7 +37,7 @@ func TestTakeoverInventoryLimitsAndOrder(t *testing.T) {
 	if _, _, err = r.Compile(large, nil); err == nil || !strings.Contains(err.Error(), "verification capacity") {
 		t.Fatal(err)
 	}
-	if _, _, err = r.Compile(large[:129], nil); err == nil {
+	if _, _, err = r.Compile(large[:config.MaxTakeoverNodes+1], nil); err == nil || !strings.Contains(err.Error(), "257 eligible nodes") {
 		t.Fatal("live capacity not enforced")
 	}
 }
@@ -93,5 +94,74 @@ func TestTakeoverCompile(t *testing.T) {
 	}
 	if _, p, err = r.Compile(nil, nil); err != nil || len(p.Units) != 0 {
 		t.Fatal(err)
+	}
+}
+
+func TestExpandedTakeoverListeners(t *testing.T) {
+	r := newTestRenderer(t).WithLoadBalance(true).WithPools([]config.PoolConfig{{Name: "work", NodePattern: "^work/"}})
+	r.cfg.URLTest.NodePattern = "^default/"
+	r.node.ClientSubnet = "192.0.0.0/16"
+	var out []subscribe.Outbound
+	for i := 0; i < config.MaxTakeoverNodes; i++ {
+		class := "work"
+		if i < config.MaxTakeoverNodes/2 {
+			class = "default"
+		}
+		out = append(out, subscribe.Outbound{"type": "trojan", "tag": fmt.Sprintf("%s/%03d", class, i), "server": "relay.example", "server_port": 443, "password": "synthetic"})
+	}
+	data, plan, err := r.Compile(out, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(plan.Units) != 2048 || plan.LiveLanes != 64 {
+		t.Fatalf("units=%d lanes=%d", len(plan.Units), plan.LiveLanes)
+	}
+	var doc struct {
+		Listeners []struct {
+			Name, Listen, Proxy string
+			Port                int
+		} `yaml:"listeners"`
+		Groups []struct {
+			Name    string
+			Proxies []string
+		} `yaml:"proxy-groups"`
+	}
+	if err = yaml.Unmarshal(data, &doc); err != nil {
+		t.Fatal(err)
+	}
+	byPort := map[int]string{}
+	for _, l := range doc.Listeners {
+		if l.Port < config.TakeoverQualityPort || l.Port > config.TakeoverLastPort {
+			continue
+		}
+		if byPort[l.Port] != "" || l.Listen != "127.0.0.1" {
+			t.Fatalf("unsafe port %d: %+v", l.Port, l)
+		}
+		byPort[l.Port] = l.Proxy
+	}
+	for i := 0; i < 64; i++ {
+		p := 11084 + i
+		if i >= 32 {
+			p++
+		}
+		if byPort[p] != LiveSelector(i) {
+			t.Fatalf("lane %d on port %d points at %s", i, p, byPort[p])
+		}
+	}
+	if byPort[11116] != DNSProbe || byPort[11083] != QualityProbe || len(byPort) != 66 {
+		t.Fatal(byPort)
+	}
+	for _, g := range doc.Groups {
+		if g.Name != LiveSelector(63) {
+			continue
+		}
+		if len(g.Proxies) != len(out) {
+			t.Fatal("incomplete eligible node list")
+		}
+		for i, o := range out {
+			if g.Proxies[i] != o.Tag() {
+				t.Fatal("unexpected live member", g.Proxies[i])
+			}
+		}
 	}
 }

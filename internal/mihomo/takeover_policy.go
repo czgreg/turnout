@@ -61,10 +61,10 @@ func (r *Renderer) checkCapacity(out []subscribe.Outbound) error {
 		}
 		add(poolGroupPrefix(p.Name), members)
 	}
-	if total > maxSelectorBytes || len(unique) > 4*config.MaxLiveLanes {
+	if total > maxSelectorBytes || len(unique) > config.MaxTakeoverNodes {
 		return fmt.Errorf("takeover: topology exceeds verification capacity (%d eligible nodes, %d estimated selector bytes)", len(unique), total)
 	}
-	r.topology.LiveLanes = min(max(1, 2*len(unique)), max(8, (len(unique)+3)/4))
+	r.topology.LiveLanes = config.TakeoverLiveLanes(len(unique))
 	return nil
 }
 

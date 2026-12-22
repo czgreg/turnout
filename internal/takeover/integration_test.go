@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -147,7 +148,7 @@ func TestIsolatedMihomo(t *testing.T) {
 	if err = os.WriteFile(cfg.ConfigPath, fixture(data), 0600); err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 95*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 155*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, binary, "-d", dir)
 	log, err := os.Create(filepath.Join(dir, "engine.log"))
@@ -313,6 +314,7 @@ func TestIsolatedMihomo(t *testing.T) {
 	}
 	controller.now = time.Now
 	started := time.Now()
+	until := false
 	for i := 1; i <= 3; i++ {
 		r := controller.Check(ctx)
 		if r.OK || r.Unknown && !r.Collecting {
@@ -320,8 +322,71 @@ func TestIsolatedMihomo(t *testing.T) {
 		}
 		if !r.Unknown {
 			t.Logf("full outage verified across %d lanes in %d checks (%s)", v.plan.LiveLanes, i, time.Since(started))
-			return
+			until = true
+			break
 		}
 	}
-	t.Fatal("failed to complete full outage sweep")
+	if !until {
+		t.Fatal("failed to complete full outage sweep")
+	}
+
+	t.Run("expanded lanes", func(t *testing.T) {
+		relay := fakeRelay(t, tls.Listener.Addr().String(), &atomic.Int64{})
+		defer relay.Close()
+		port := relay.Listener.Addr().(*net.TCPAddr).Port
+		var aliases []subscribe.Outbound
+		for i := 0; i < config.MaxTakeoverNodes; i++ {
+			class := "default"
+			if i >= config.MaxTakeoverNodes/2 {
+				class = "work"
+			}
+			aliases = append(aliases, subscribe.Outbound{"type": "trojan", "tag": fmt.Sprintf("%s/edge-%03d", class, i), "server": "127.0.0.1", "server_port": port, "password": "lab"})
+		}
+		cfg.URLTest.NodePattern = "^default/"
+		cfg.URLTest.HealthCheckInterval = 10 * time.Second
+		r := mihomo.NewRenderer(cfg).WithNode(config.NodeConfig{ClientSubnet: "127.0.0.0/16"}).WithLoadBalance(true).WithPools([]config.PoolConfig{{Name: "work", PerTerminal: &enabled, NodePattern: "^work/", DomainSuffix: []string{"example.org"}}})
+		c, err := New(r, controller.cfg, cfg.ClashAPI, nil, apply, nil, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err = c.Publish(ctx, aliases); err != nil {
+			t.Fatal(err)
+		}
+		plan := c.view.Load().plan
+		if len(plan.Units) != 2048 || plan.LiveLanes != 64 || len(plan.Members[""])+len(plan.Members["work"]) != 256 {
+			t.Fatalf("wrong expanded topology: %d units, %d lanes", len(plan.Units), plan.LiveLanes)
+		}
+		for _, lane := range []int{31, 32, 63} {
+			node := aliases[len(aliases)-1].Tag()
+			p, err := c.engine.read(ctx, mihomo.LiveSelector(lane))
+			if err != nil || !slices.Contains(p.All, node) || len(p.All) != config.MaxTakeoverNodes {
+				t.Fatalf("lane %d: %d members, %v", lane, len(p.All), err)
+			}
+			got := c.engine.live(ctx, lane, node, tls.URL)
+			if !got.Valid {
+				t.Fatalf("lane %d could not forward: %+v", lane, got)
+			}
+		}
+		if err = c.checkDNS(ctx, plan); err != nil || c.TakeoverStatus().DNSNode == "" {
+			t.Fatalf("expanded lane overwrote DNS: %v", err)
+		}
+		relay.Close()
+		c.positive.Store(nil)
+		c.lastLive = aliases[0].Tag()
+		clock := time.Now()
+		c.now = func() time.Time { return clock }
+		began := time.Now()
+		for i := 1; i <= config.TakeoverSweepBatches+1; i++ {
+			result := c.Check(ctx)
+			if result.OK || result.Unknown && !result.Collecting {
+				t.Fatalf("incomplete or conflicting sweep at %d: %+v", i, result)
+			}
+			if !result.Unknown {
+				t.Logf("%d candidates x 2 targets via %d lanes; full outage in %d checks (%s)", len(aliases), plan.LiveLanes, i, time.Since(began))
+				return
+			}
+			clock = clock.Add(10 * time.Second)
+		}
+		t.Fatal("expanded sweep did not finish")
+	})
 }

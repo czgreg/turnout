@@ -5,10 +5,12 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/turnout-gateway/turnout-gateway/internal/config"
 	"github.com/turnout-gateway/turnout-gateway/internal/mihomo"
 )
 
@@ -115,41 +117,57 @@ func TestLiveSweepParallelLanesAndPartialResults(t *testing.T) {
 	}
 }
 func TestLargeSweepFinishesWithOneBatchPerTick(t *testing.T) {
-	for _, size := range []int{18, 128} {
-		c, e, p, _ := fixture(t)
-		p.LiveLanes = max(8, (size+3)/4)
-		nodes := make([]string, size)
-		for i := range nodes {
-			nodes[i] = fmt.Sprintf("node-%d", i)
-		}
-		p.Members[""] = nodes
-		c.lastLive = nodes[0]
-		var count atomic.Int32
-		c.engine = liveEngine{e, func(ctx context.Context, lane int, n, target string) sample {
-			count.Add(1)
-			// A reduced deadline models a request leaving no time for another batch.
-			select {
-			case <-time.After(400 * time.Millisecond):
-				return sample{Failed: true}
-			case <-ctx.Done():
-				return sample{}
+	for _, size := range []int{18, 128, 129, 232, config.MaxTakeoverNodes} {
+		t.Run(fmt.Sprint(size), func(t *testing.T) {
+			t.Parallel()
+			c, e, p, _ := fixture(t)
+			p.LiveLanes = config.TakeoverLiveLanes(size)
+			nodes := make([]string, size)
+			for i := range nodes {
+				nodes[i] = fmt.Sprintf("node-%d", i)
 			}
-		}}
-		clock := c.now()
-		c.now = func() time.Time { return clock }
-		ticks := 1 + (2*size-1+p.LiveLanes-1)/p.LiveLanes
-		for i := 1; i <= ticks; i++ {
-			ctx, cancel := context.WithTimeout(context.Background(), 6450*time.Millisecond)
-			r := c.Check(ctx)
-			cancel()
-			if r.OK || r.Collecting != (i < ticks) || r.Unknown != (i < ticks) {
-				t.Fatalf("size %d tick %d: %+v", size, i, r)
+			p.Members[""] = nodes
+			c.lastLive = nodes[0]
+			var done sync.Map
+			var busy [config.MaxLiveLanes]atomic.Bool
+			var count atomic.Int32
+			c.engine = liveEngine{e, func(ctx context.Context, lane int, n, target string) sample {
+				if _, seen := done.LoadOrStore(liveJob{n, target}, true); seen {
+					t.Errorf("duplicated %s %s", n, target)
+				}
+				if lane >= p.LiveLanes || busy[lane].Swap(true) {
+					t.Errorf("unexpected busy lane %d", lane)
+					return sample{}
+				}
+				defer busy[lane].Store(false)
+				count.Add(1)
+				// A reduced deadline models a request leaving no time for another batch.
+				select {
+				case <-time.After(400 * time.Millisecond):
+					return sample{Failed: true}
+				case <-ctx.Done():
+					return sample{}
+				}
+			}}
+			clock := c.now()
+			c.now = func() time.Time { return clock }
+			ticks := 1 + (config.TakeoverTargetCount*size-1+p.LiveLanes-1)/p.LiveLanes
+			if ticks > 1+config.TakeoverSweepBatches {
+				t.Fatal("capacity exceeds batch budget", ticks)
 			}
-			clock = clock.Add(10 * time.Second)
-		}
-		if int(count.Load()) != 2*size {
-			t.Fatalf("%d probes for %d nodes", count.Load(), size)
-		}
+			for i := 1; i <= ticks; i++ {
+				ctx, cancel := context.WithTimeout(context.Background(), 6450*time.Millisecond)
+				r := c.Check(ctx)
+				cancel()
+				if r.OK || r.Collecting != (i < ticks) || r.Unknown != (i < ticks) {
+					t.Fatalf("size %d tick %d: %+v", size, i, r)
+				}
+				clock = clock.Add(10 * time.Second)
+			}
+			if int(count.Load()) != config.TakeoverTargetCount*size {
+				t.Fatalf("%d probes for %d nodes", count.Load(), size)
+			}
+		})
 	}
 }
 

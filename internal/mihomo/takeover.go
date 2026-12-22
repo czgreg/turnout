@@ -14,7 +14,6 @@ import (
 
 const (
 	QualityPort  = config.TakeoverQualityPort
-	LivePort     = config.TakeoverLivePort
 	DNSPort      = config.TakeoverDNSPort
 	QualityProbe = "ta-quality"
 	LiveProbe    = "ta-live"
@@ -82,7 +81,7 @@ func (r *Renderer) Compile(out []subscribe.Outbound, previous map[string]Prefere
 	listen(QualityProbe, QualityPort)
 	listen(DNSProbe, DNSPort)
 	for i := 0; i < t.LiveLanes; i++ {
-		listen(LiveSelector(i), LivePort+i)
+		listen(LiveSelector(i), config.TakeoverLivePortFor(i))
 	}
 	doc["listeners"] = list
 	raw, err := json.Marshal(doc)
@@ -138,9 +137,10 @@ func (r *Renderer) takeoverGroups(out []subscribe.Outbound, url string, interval
 	group(dnsOutSelector, "select", append([]string{"REJECT"}, def...))
 	group(DNSProbe, "select", def)
 	units := perTerminalUnits(r.node.ClientSubnet)
-	var probes []string
+	var liveNodes, probes []string
 	addClass := func(class, pool, prefix string, members []string) {
 		t.Members[class] = members
+		liveNodes = append(liveNodes, members...)
 		group(pool, "load-balance", members)
 		var rules []string
 		for _, ip := range pinnedIPs(t.Pins[class]) {
@@ -174,7 +174,7 @@ func (r *Renderer) takeoverGroups(out []subscribe.Outbound, url string, interval
 				}
 				t.Choices[class] = append(t.Choices[class], name)
 				group(name, "fallback", pair)
-				probes = append(probes, node, name)
+				probes = append(probes, name)
 			}
 		}
 		for _, u := range units {
@@ -201,11 +201,12 @@ func (r *Renderer) takeoverGroups(out []subscribe.Outbound, url string, interval
 		}
 		addClass(p.Name, p.Name, poolGroupPrefix(p.Name), m)
 	}
-	sort.Strings(probes)
-	probes = slices.Compact(probes)
+	sort.Strings(liveNodes)
+	liveNodes = slices.Compact(liveNodes)
 	for i := 0; i < t.LiveLanes; i++ {
-		group(LiveSelector(i), "select", slices.Clone(probes))
+		group(LiveSelector(i), "select", liveNodes)
 	}
+	probes = append(probes, liveNodes...)
 	for unit := range t.Units {
 		probes = append(probes, unit)
 	}

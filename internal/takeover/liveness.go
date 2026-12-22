@@ -6,6 +6,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/turnout-gateway/turnout-gateway/internal/config"
 	"github.com/turnout-gateway/turnout-gateway/internal/mihomo"
 	"github.com/turnout-gateway/turnout-gateway/internal/watchdog"
 )
@@ -66,7 +67,7 @@ func (c *Controller) Check(parent context.Context) watchdog.CheckResult {
 	}
 	defer c.liveMu.Unlock()
 	v := c.view.Load()
-	if v == nil || c.publishing.Load() || len(c.cfg.Targets) != 2 {
+	if v == nil || c.publishing.Load() || len(c.cfg.Targets) != config.TakeoverTargetCount {
 		c.sweep = liveSweep{}
 		return unknown
 	}
