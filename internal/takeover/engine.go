@@ -206,7 +206,7 @@ const screenBytes = 64 << 10
 const testBytes = 256 << 10
 
 func (e *clash) live(ctx context.Context, lane int, via, target string) sample {
-	return e.sampleVia(ctx, mihomo.LiveSelector(lane), mihomo.LivePort+lane, via, target, 0)
+	return e.sampleVia(ctx, mihomo.LiveSelector(lane), config.TakeoverLivePortFor(lane), via, target, 0)
 }
 func (e *clash) probe(ctx context.Context, via, target string, size int, guard bool) sample {
 	if guard {

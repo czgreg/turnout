@@ -1,6 +1,9 @@
 package config
 
-import "testing"
+import (
+	"strconv"
+	"testing"
+)
 
 func TestTakeoverValidation(t *testing.T) {
 	c := Config{}
@@ -11,6 +14,7 @@ func TestTakeoverValidation(t *testing.T) {
 	c.DataPlane.TProxyPort = 7893
 	c.LoadBalance.PerTerminal = true
 	c.Node.ClientSubnet = "192.0.2.0/24"
+	c.Node.IngressIP = "198.51.100.2"
 	c.Takeover.Enabled = true
 	c.Takeover.Targets = []string{"https://one.example/object", "https://two.example/fixture"}
 	if err := c.validateTakeover(); err != nil {
@@ -26,7 +30,7 @@ func TestTakeoverValidation(t *testing.T) {
 		}
 	}
 	c.Takeover.Targets[1] = "https://other.example/test"
-	for _, port := range []int{TakeoverQualityPort, TakeoverLivePort, TakeoverDNSPort - 1, TakeoverDNSPort} {
+	for _, port := range []int{TakeoverQualityPort, TakeoverLivePort, TakeoverDNSPort - 1, TakeoverDNSPort, TakeoverDNSPort + 1, TakeoverLastPort} {
 		bad := c
 		bad.DataPlane.TProxyPort = port
 		if bad.validateTakeover() == nil {
@@ -34,9 +38,20 @@ func TestTakeoverValidation(t *testing.T) {
 		}
 	}
 	bad := c
-	bad.API.Listen = "127.0.0.1:11087"
-	if bad.validateTakeover() == nil {
-		t.Fatal("shared listener accepted")
+	for _, port := range []int{11087, TakeoverLastPort} {
+		addr := "127.0.0.1:" + strconv.Itoa(port)
+		for _, set := range []func(*Config){func(c *Config) { c.API.Listen = addr }, func(c *Config) { c.DataPlane.DNS.Listen = addr }, func(c *Config) { c.DataPlane.ClashAPI.ExternalController = addr }} {
+			bad = c
+			set(&bad)
+			if bad.validateTakeover() == nil {
+				t.Fatalf("shared listener accepted: %s", addr)
+			}
+		}
+	}
+	bad = c
+	bad.API.Listen = "127.0.0.1:" + strconv.Itoa(TakeoverLastPort+1)
+	if err := bad.validateTakeover(); err != nil {
+		t.Fatal(err)
 	}
 	for _, doh := range []string{"https://example.org/dns-query", "http://example.org/dns-query#dns-out", "https://user@example.org/#dns-out"} {
 		bad = c

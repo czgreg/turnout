@@ -10,11 +10,29 @@ import (
 )
 
 const (
-	TakeoverQualityPort = 11083
-	TakeoverLivePort    = 11084
-	MaxLiveLanes        = 32
-	TakeoverDNSPort     = TakeoverLivePort + MaxLiveLanes
+	TakeoverQualityPort  = 11083
+	TakeoverLivePort     = 11084
+	TakeoverDNSPort      = 11116
+	MaxLiveLanes         = 64
+	TakeoverLastPort     = TakeoverLivePort + MaxLiveLanes
+	TakeoverTargetCount  = 2
+	TakeoverSweepBatches = 8
+	MaxTakeoverNodes     = MaxLiveLanes * TakeoverSweepBatches / TakeoverTargetCount
 )
+
+// Existing liveness lanes and the independent DNS listener retain their ports.
+func TakeoverLivePortFor(lane int) int {
+	port := TakeoverLivePort + lane
+	if port >= TakeoverDNSPort {
+		port++
+	}
+	return port
+}
+
+func TakeoverLiveLanes(nodes int) int {
+	jobs := nodes * TakeoverTargetCount
+	return min(max(1, jobs), max(8, (jobs+TakeoverSweepBatches-1)/TakeoverSweepBatches))
+}
 
 // Targets are operator-approved static HTTPS objects, never URLs observed on clients.
 type TakeoverConfig struct {
@@ -34,13 +52,13 @@ func (c *Config) validateTakeover() error {
 	if c.Node.ClientSubnet == "" || c.DataPlane.TProxyPort == 0 {
 		return fmt.Errorf("takeover requires TPROXY and client_subnet")
 	}
-	if err := ValidateClientSubnet(c.Node.ClientSubnet, c.Node.IngressIP); err != nil {
+	if _, err := parseClientSubnet(c.Node.ClientSubnet); err != nil {
 		return fmt.Errorf("takeover: %w", err)
 	}
 	if host, _, err := net.SplitHostPort(c.DataPlane.ClashAPI.ExternalController); err != nil || !net.ParseIP(host).IsLoopback() {
 		return fmt.Errorf("takeover requires a loopback clash_api controller")
 	}
-	reserved := func(port int) bool { return port >= TakeoverQualityPort && port <= TakeoverDNSPort }
+	reserved := func(port int) bool { return port >= TakeoverQualityPort && port <= TakeoverLastPort }
 	if reserved(c.DataPlane.TProxyPort) {
 		return fmt.Errorf("takeover: tproxy_port conflicts with a probe listener")
 	}
@@ -81,7 +99,7 @@ func (c *Config) validateTakeover() error {
 }
 
 func (t TakeoverConfig) ValidateTargets() error {
-	if len(t.Targets) != 2 {
+	if len(t.Targets) != TakeoverTargetCount {
 		return fmt.Errorf("takeover requires two independent HTTPS targets")
 	}
 	hosts := map[string]bool{}
@@ -99,41 +117,42 @@ func (t TakeoverConfig) ValidateTargets() error {
 	return nil
 }
 
-// ValidateClientSubnet mirrors what iproute.sh and the renderer can actually
-// consume: a CIDR, IPv4, normalised (host bits clear).
-//
-// ingressIP is node.ingress_ip — the address diverted traffic lands on. If the
-// segment cannot contain it the operator has almost certainly swapped the two
-// fields; catching it here beats debugging an empty data path.
+// ValidateClientSubnet keeps the ingress-membership guard for live network API edits.
 func ValidateClientSubnet(s, ingressIP string) error {
-	if s == "" {
-		return fmt.Errorf("client_subnet must not be empty")
-	}
-	if strings.ContainsAny(s, " \t\n\r") {
-		return fmt.Errorf("client_subnet must not contain whitespace")
-	}
-	ip, ipnet, err := net.ParseCIDR(s)
+	ipnet, err := parseClientSubnet(s)
 	if err != nil {
-		return fmt.Errorf("client_subnet %q is not a CIDR: %w", s, err)
-	}
-	if ip.To4() == nil || len(ipnet.Mask) != net.IPv4len {
-		return fmt.Errorf("client_subnet %q must be IPv4 (TPROXY rules are IPv4-only)", s)
-	}
-	ones, bits := ipnet.Mask.Size()
-	if ones > bits-1 {
-		return fmt.Errorf("client_subnet %q is a single host — the diverted segment must cover more than one address", s)
-	}
-	if ones < 8 {
-		return fmt.Errorf("client_subnet %q is wider than /8 — that would divert effectively the whole internet", s)
-	}
-	// Host bits set (e.g. 192.168.0.5/16) would make iptables match the
-	// network anyway, but the API would report a subnet that is not what
-	// the rules use. Reject rather than silently normalise.
-	if !ip.Equal(ipnet.IP) {
-		return fmt.Errorf("client_subnet %q has host bits set; use the network address %s", s, ipnet.IP)
+		return err
 	}
 	if tip := net.ParseIP(ingressIP); tip != nil && !ipnet.Contains(tip) {
 		return fmt.Errorf("client_subnet %q does not contain ingress_ip %s — diverted traffic would never arrive", s, ingressIP)
 	}
 	return nil
+}
+
+// TPROXY matches the original client source; the firewall's next hop can be on a separate link.
+func parseClientSubnet(s string) (*net.IPNet, error) {
+	if s == "" {
+		return nil, fmt.Errorf("client_subnet must not be empty")
+	}
+	if strings.ContainsAny(s, " \t\n\r") {
+		return nil, fmt.Errorf("client_subnet must not contain whitespace")
+	}
+	ip, ipnet, err := net.ParseCIDR(s)
+	if err != nil {
+		return nil, fmt.Errorf("client_subnet %q is not a CIDR: %w", s, err)
+	}
+	if ip.To4() == nil || len(ipnet.Mask) != net.IPv4len {
+		return nil, fmt.Errorf("client_subnet %q must be IPv4 (TPROXY rules are IPv4-only)", s)
+	}
+	ones, bits := ipnet.Mask.Size()
+	if ones > bits-1 {
+		return nil, fmt.Errorf("client_subnet %q is a single host — the diverted segment must cover more than one address", s)
+	}
+	if ones < 8 {
+		return nil, fmt.Errorf("client_subnet %q is wider than /8 — that would divert effectively the whole internet", s)
+	}
+	if !ip.Equal(ipnet.IP) {
+		return nil, fmt.Errorf("client_subnet %q has host bits set; use the network address %s", s, ipnet.IP)
+	}
+	return ipnet, nil
 }
