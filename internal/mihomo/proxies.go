@@ -14,6 +14,7 @@ package mihomo
 import (
 	"fmt"
 	"log/slog"
+	"maps"
 
 	"github.com/turnout-gateway/turnout-gateway/internal/subscribe"
 )
@@ -24,6 +25,9 @@ import (
 // direct, block, dns, etc. — these don't translate, mihomo synthesizes its
 // own infrastructure outbounds from proxy-groups).
 func outboundToProxy(o subscribe.Outbound) map[string]any {
+	if saved, ok := o["_verified_proxy"].(savedProxy); ok {
+		return maps.Clone(map[string]any(saved))
+	}
 	t := o.Type()
 	switch t {
 	case "shadowsocks", "trojan", "vmess", "vless", "hysteria2", "tuic", "anytls":

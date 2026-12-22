@@ -25,6 +25,7 @@ import (
 	"github.com/turnout-gateway/turnout-gateway/internal/notify"
 	"github.com/turnout-gateway/turnout-gateway/internal/rulesets"
 	"github.com/turnout-gateway/turnout-gateway/internal/subscribe"
+	"github.com/turnout-gateway/turnout-gateway/internal/takeover"
 	"github.com/turnout-gateway/turnout-gateway/internal/watchdog"
 	"github.com/turnout-gateway/turnout-gateway/internal/xborder"
 )
@@ -226,6 +227,7 @@ func main() {
 			mihomoRenderer,
 			mgr.AllOutbounds,
 		)
+		ns.SetInventory(mgr)
 		nodeScorer = ns
 		slog.Info("nodescorer: enabled",
 			"interval", cfg.NodeQualify.ScoringInterval,
@@ -253,9 +255,34 @@ func main() {
 		})
 	}
 
-	sched := subscribe.NewScheduler(cfg.Subscribe.RefreshInterval, func(ctx context.Context) error {
-		return api.RunRefresh(ctx, mgr, renderer, dpCtl, notifier)
-	})
+	var owner *takeover.Controller
+	var retiring *takeover.Retirement
+	if cfg.Takeover.Enabled && (*validate || *renderOnce) {
+		renderer = &takeover.Controller{Renderer: mihomoRenderer}
+	} else if cfg.Takeover.Enabled {
+		owner, err = takeover.New(mihomoRenderer, cfg.Takeover, cfg.DataPlane.ClashAPI, mgr, dpCtl.Apply, nodeScorer, notifier.Emit)
+		if err != nil {
+			slog.Error("takeover initialization failed", "err", err)
+			os.Exit(1)
+		}
+		renderer = owner
+		if !cfg.Notifications.Enabled || cfg.Notifications.Lark.WebhookURL == "" {
+			slog.Warn("takeover: local events only; notification webhook not configured")
+		}
+	} else if !*validate && !*renderOnce {
+		retiring = takeover.RetireIfNeeded(mihomoRenderer, mgr, dpCtl, cfg.DataPlane.ClashAPI, cfg.Takeover)
+		if retiring != nil {
+			renderer = retiring
+		}
+	}
+	refresh := func(ctx context.Context) error {
+		err := api.RunRefresh(ctx, mgr, renderer, dpCtl, notifier)
+		if retiring != nil && err != nil && retiring.TakeoverStatus().Enabled {
+			mgr.RequestRetry()
+		}
+		return err
+	}
+	sched := subscribe.NewScheduler(cfg.Subscribe.RefreshInterval, refresh)
 
 	// --validate must run BEFORE any write to the production config so it
 	// never clobbers the live config.yaml. It renders to a temp dir, runs
@@ -386,10 +413,17 @@ func main() {
 		}
 	}
 	if min := cfg.Watchdog.Checks.EffectivePoolHealthyMin(); min > 0 {
-		if nodeScorer != nil {
-			checkers = append(checkers, watchdog.NewPoolChecker(scorerPoolAdapter{nodeScorer}, min))
+		if owner != nil {
+			checkers = append(checkers, owner)
 		} else {
-			checkers = append(checkers, watchdog.NewPoolChecker(nil, min))
+			var legacy watchdog.Checker = watchdog.NewPoolChecker(nil, min)
+			if nodeScorer != nil {
+				legacy = watchdog.NewPoolChecker(scorerPoolAdapter{nodeScorer}, min)
+			}
+			if retiring != nil {
+				legacy = retiring.PoolCheck(legacy)
+			}
+			checkers = append(checkers, legacy)
 		}
 	}
 	if cfg.Watchdog.Checks.EgressProbe {
@@ -457,7 +491,13 @@ func main() {
 		os.Exit(1)
 	}
 
-	xbLog := newXBorderManager(cfg)
+	var unitPool func(string) string
+	if owner != nil {
+		unitPool = owner.UnitPool
+	} else if retiring != nil {
+		unitPool = retiring.UnitPool
+	}
+	xbLog := newXBorderManager(cfg, unitPool)
 
 	srv := api.NewServer(api.Deps{
 		Subscribe:  mgr,
@@ -484,8 +524,25 @@ func main() {
 	// (bootstrap render ran above). The 10s warm-up in scorer.Run gives
 	// mihomo time to complete its first url-test round before scoring
 	// begins.
-	if nodeScorer != nil {
-		go nodeScorer.Run(ctx)
+	if retiring != nil {
+		go retiring.Run(ctx)
+	}
+	if owner != nil {
+		go owner.Run(ctx)
+	} else if nodeScorer != nil {
+		go func() {
+			if retiring != nil {
+				select {
+				case <-retiring.Ready:
+				case <-ctx.Done():
+					return
+				}
+			}
+			nodeScorer.Run(ctx)
+		}()
+	}
+	if owner != nil || retiring != nil {
+		go mgr.RunRetries(ctx, refresh)
 	}
 
 	if wd != nil {
@@ -509,10 +566,10 @@ func main() {
 		}
 	}()
 
-	if cfg.Subscribe.RefreshOnStartup {
+	if cfg.Subscribe.RefreshOnStartup || owner != nil || retiring != nil {
 		go func() {
 			waitFor(ctx, 5*time.Second)
-			if err := api.RunRefresh(ctx, mgr, renderer, dpCtl, notifier); err != nil {
+			if err := refresh(ctx); err != nil {
 				slog.Warn("initial refresh failed", "err", err)
 			}
 		}()
@@ -574,7 +631,7 @@ func main() {
 	slog.Info("shutting down")
 }
 
-func newXBorderManager(cfg *config.Config) *xborder.Manager {
+func newXBorderManager(cfg *config.Config, unitPool func(string) string) *xborder.Manager {
 	hostname, _ := os.Hostname()
 	pools := make([]string, 0, len(cfg.Pools))
 	for _, p := range cfg.Pools {
@@ -585,6 +642,7 @@ func newXBorderManager(cfg *config.Config) *xborder.Manager {
 		Secret:   cfg.DataPlane.ClashAPI.Secret,
 		Hostname: hostname,
 		Pools:    pools,
+		UnitPool: unitPool,
 	})
 }
 

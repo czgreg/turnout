@@ -290,11 +290,7 @@ func (s *Server) rerenderAndReload(ctx context.Context) error {
 	// Sync fake_ip_skip to the renderer's DNS config layer so the updated
 	// nameserver-policy is emitted without requiring a full config reload.
 	s.deps.Renderer.SetFakeIPSkip(s.deps.Cfg.DataPlane.DNS.FakeIPSkipSuffixes)
-	out := s.deps.Subscribe.AllOutbounds()
-	if _, err := s.deps.Renderer.Write(out); err != nil {
-		return fmt.Errorf("render: %w", err)
-	}
-	return s.deps.Controller.Reload(ctx, s.deps.Renderer.Path())
+	return publish(ctx, s.deps.Subscribe, s.deps.Renderer, s.deps.Controller)
 }
 
 func normalizeDomainSuffixes(raw []string, field string) ([]string, error) {

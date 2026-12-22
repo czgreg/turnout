@@ -25,10 +25,15 @@ type Manager struct {
 	// without re-reading config every time.
 	globalUA string
 
-	mu            sync.RWMutex
-	lastResults   []SubscriptionResult
-	lastRefreshed time.Time
-	lastHealth    []SubscriptionHealth
+	// Fetches run outside the publication lock. Only an inventory from the
+	// current entry revision can commit, in order of refresh start.
+	publishMu                     sync.Mutex
+	revision, sequence, committed uint64
+	retry                         chan struct{}
+	mu                            sync.RWMutex
+	lastResults                   []SubscriptionResult
+	lastRefreshed                 time.Time
+	lastHealth                    []SubscriptionHealth
 
 	// onUADiscovered is called (synchronously, off the refresh goroutine)
 	// when Refresh's auto-fallback discovered a per-subscription UA that
@@ -51,17 +56,10 @@ type Manager struct {
 	prevCount map[string]int      // node count of the last round that had nodes
 	now       func() time.Time    // test hook; nil = time.Now
 
-	// lastGood is the most recent parse that produced nodes, per
-	// subscription, keyed by lastGoodKey (name + URL, so editing a
-	// subscription's URL never resurrects the old URL's nodes). A
-	// fetch_error round reuses it instead of dropping the subscription from
-	// the render. Before this, one failed fetch took every node of that
-	// provider out of mihomo until someone refreshed again, and with
-	// refresh_interval: 0s nothing does: hutao's 429s on 6.15 (2026-10-24)
-	// each removed all hutao nodes. Parse errors and zero-node answers do
-	// NOT fall back: the upstream answered, and its answer wins. In memory
-	// only, so a process restart starts empty. Guarded by mu.
+	// A successful empty response is a tombstone, not a cache miss. Only
+	// enabled sources with the same name and URL can inherit a result.
 	lastGood map[string]SubscriptionResult
+	editing  bool
 }
 
 // NewManagerWithFetch lets callers thread http_timeout and user_agent from
@@ -80,7 +78,8 @@ func NewManagerWithFetch(entries []config.SubscriptionEntry, timeout time.Durati
 // Empty proxyURL → direct OS network (used by tests + standalone CLIs).
 func NewManagerWithFetchAndProxy(entries []config.SubscriptionEntry, timeout time.Duration, ua, proxyURL string) *Manager {
 	return &Manager{
-		entries:  entries,
+		entries:  append([]config.SubscriptionEntry(nil), entries...),
+		retry:    make(chan struct{}, 1),
 		fetcher:  newFetcherWithProxy(timeout, ua, proxyURL),
 		globalUA: ua,
 	}
@@ -107,6 +106,8 @@ func (m *Manager) WithNodeExclude(pattern string) (*Manager, error) {
 			return m, fmt.Errorf("node_exclude_pattern: %w", err)
 		}
 	}
+	m.publishMu.Lock()
+	defer m.publishMu.Unlock()
 	m.mu.Lock()
 	m.exclude = re
 	m.mu.Unlock()
@@ -160,7 +161,7 @@ type SubscriptionHealth struct {
 	// explicit UA is still the one in use; switching is the operator's call.
 	SuggestedUA        string
 	SuggestedNodeCount int
-	// StaleNodes is how many nodes a fetch_error round carried over from the
+	// StaleNodes is how many nodes a failed fetch or parse carried over from the
 	// subscription's last successful fetch (see Manager.lastGood). 0 when
 	// there was nothing to carry over, and for every other outcome.
 	StaleNodes int
@@ -212,7 +213,7 @@ func (m *Manager) LastHealth() []SubscriptionHealth {
 //
 // Failure handling. A primary fetch that times out (dial, TLS, headers, or a
 // stalled body) is retried once; an HTTP status answer, 429 included, is not.
-// A subscription whose fetch still fails keeps its last good nodes (see
+// A subscription whose fetch or parse fails keeps its last good nodes (see
 // Manager.lastGood) and reports them as StaleNodes.
 func (m *Manager) Refresh(ctx context.Context) ([]SubscriptionResult, error) {
 	m.mu.Lock()
@@ -228,18 +229,21 @@ func (m *Manager) Refresh(ctx context.Context) ([]SubscriptionResult, error) {
 	if m.now == nil {
 		m.now = time.Now
 	}
-	prevGood := m.lastGood
+	m.sequence++
+	seq, rev, entries := m.sequence, m.revision, m.entries
 	m.mu.Unlock()
 
-	results := make([]SubscriptionResult, 0, len(m.entries))
-	health := make([]SubscriptionHealth, 0, len(m.entries))
-	good := make(map[string]SubscriptionResult, len(m.entries))
+	results := make([]SubscriptionResult, 0, len(entries))
+	keys := make([]string, 0, len(entries))
+	health := make([]SubscriptionHealth, 0, len(entries))
+	good := make(map[string]SubscriptionResult, len(entries))
 	var firstErr error
-	for _, e := range m.entries {
+	for _, e := range entries {
 		if !e.Enabled {
 			continue
 		}
 		key := lastGoodKey(e)
+		keys = append(keys, key)
 		a, prev, drop, suggested := m.refreshEntry(ctx, e)
 		if a.fetchErr != nil {
 			if firstErr == nil {
@@ -248,11 +252,6 @@ func (m *Manager) Refresh(ctx context.Context) ([]SubscriptionResult, error) {
 			h := SubscriptionHealth{
 				Name: e.Name, Outcome: "fetch_error", Err: a.fetchErr.Error(), EffectiveUA: a.ua,
 				PrevNodeCount: prev, SuggestedUA: suggested.ua, SuggestedNodeCount: suggested.nodes}
-			if last, ok := prevGood[key]; ok {
-				h.StaleNodes = len(last.Outbounds)
-				good[key] = last
-				results = append(results, last)
-			}
 			health = append(health, h)
 			continue
 		}
@@ -280,17 +279,37 @@ func (m *Manager) Refresh(ctx context.Context) ([]SubscriptionResult, error) {
 			EffectiveUA: a.ua, TypeCounts: typeCounts(a.parsed.Outbounds),
 			PrevNodeCount: prev, NodeDrop: drop,
 			SuggestedUA: suggested.ua, SuggestedNodeCount: suggested.nodes})
-		results = append(results, a.parsed)
-		if len(a.parsed.Outbounds) > 0 {
-			good[key] = a.parsed
-		}
+		good[key] = a.parsed
 	}
+	m.publishMu.Lock()
+	defer m.publishMu.Unlock()
 	m.mu.Lock()
+	if rev != m.revision || seq < m.committed {
+		m.mu.Unlock()
+		return nil, ErrSuperseded
+	}
+	// Fallback must be resolved at commit, not when the download began:
+	// an overlapping successful refresh may have revoked an endpoint.
+	for i, key := range keys {
+		h := &health[i]
+		if h.Outcome == "fetch_error" || h.Outcome == "parse_error" {
+			last, ok := m.lastGood[key]
+			if !ok {
+				continue
+			}
+			good[key] = last
+			if len(last.Outbounds) == 0 {
+				continue
+			}
+			h.StaleNodes = len(last.Outbounds)
+		}
+		results = append(results, good[key])
+	}
+	m.editing = false
+	m.committed = seq
 	m.lastResults = results
 	m.lastRefreshed = time.Now()
 	m.lastHealth = health
-	// Rebuilt from this round only, so disabled, deleted, re-pointed and
-	// answered-but-empty subscriptions drop out of it.
 	m.lastGood = good
 	m.mu.Unlock()
 	return results, firstErr
@@ -615,8 +634,24 @@ func (m *Manager) Snapshot() ([]SubscriptionResult, time.Time) {
 // the management API after CRUD edits — the underlying cfg.Subscriptions
 // slice may have been reallocated, so we cannot rely on shared backing array.
 func (m *Manager) SetEntries(entries []config.SubscriptionEntry) {
+	m.publishMu.Lock()
+	defer m.publishMu.Unlock()
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	m.revision++
+	m.editing = false
+	m.lastResults, m.lastHealth, m.lastRefreshed = nil, nil, time.Time{}
+	good := make(map[string]SubscriptionResult)
+	for _, e := range entries {
+		if e.Enabled {
+			m.editing = true
+			if v, ok := m.lastGood[lastGoodKey(e)]; ok {
+				good[lastGoodKey(e)] = v
+				m.lastResults = append(m.lastResults, v)
+			}
+		}
+	}
+	m.lastGood = good
 	// Defensive copy so external mutations to the caller's slice don't show
 	// up mid-refresh.
 	cp := make([]config.SubscriptionEntry, len(entries))

@@ -90,8 +90,14 @@ type CheckResult struct {
 	OK   bool      `json:"ok"`
 	// Skipped marks a check that could not run meaningfully this round —
 	// e.g. the egress probe when no proxy listener is reachable yet.
-	Skipped bool   `json:"skipped,omitempty"`
-	Detail  string `json:"detail,omitempty"`
+	Skipped bool `json:"skipped,omitempty"`
+	// Unknown is a required observation that failed to complete, not a healthy skip.
+	Unknown bool `json:"unknown,omitempty"`
+	// A bounded multi-tick sweep is not a new sample. Only an actual
+	// incomplete/expired observation breaks a run of completed sweeps.
+	Collecting bool   `json:"collecting,omitempty"`
+	Generation string `json:"generation,omitempty"`
+	Detail     string `json:"detail,omitempty"`
 }
 
 // Status is the watchdog's published view, surfaced by GET /api/watchdog/status
@@ -169,6 +175,8 @@ type Watchdog struct {
 	// check alerts on transition rather than every interval. Same pattern as
 	// dataplane.Asserter.
 	lastAlerted map[CheckName]bool
+	failures    map[CheckName]int
+	generation  string
 }
 
 // New builds a Watchdog. Returns nil when the watchdog is disabled or
@@ -261,12 +269,15 @@ func (w *Watchdog) Run(ctx context.Context) {
 func (w *Watchdog) tick(ctx context.Context) {
 	results := make([]CheckResult, 0, len(w.checkers))
 	failing := make([]CheckName, 0, len(w.checkers))
-	allOK := true
+	allOK, interrupted := true, false
 	for _, c := range w.checkers {
 		r := c.Check(ctx)
 		results = append(results, r)
-		if !r.OK && !r.Skipped {
+		if r.Unknown {
+			interrupted = interrupted || !r.Collecting || r.Generation == ""
 			allOK = false
+		} else if !r.OK && !r.Skipped {
+			allOK, interrupted = false, true
 			failing = append(failing, r.Name)
 		}
 	}
@@ -275,11 +286,33 @@ func (w *Watchdog) tick(ctx context.Context) {
 	w.status.At = time.Now()
 	w.status.Checks = results
 	w.status.Failing = failing
+	// Consecutive failures must belong to the same check. Missing evidence
+	// cannot either withdraw the address or restore one already withdrawn.
+	if w.failures == nil {
+		w.failures = make(map[CheckName]int)
+	}
+	w.status.FailStreak = 0
+	for _, r := range results {
+		if r.Generation != "" && r.Generation != w.generation {
+			w.generation = r.Generation
+			delete(w.failures, r.Name)
+			w.status.OKStreak = 0
+		}
+		if r.Unknown && r.Collecting && r.Generation != "" {
+			w.status.FailStreak = max(w.status.FailStreak, w.failures[r.Name])
+			continue
+		}
+		if r.OK || r.Skipped || r.Unknown {
+			delete(w.failures, r.Name)
+			continue
+		}
+		w.failures[r.Name]++
+		w.status.FailStreak = max(w.status.FailStreak, w.failures[r.Name])
+	}
 	if allOK {
 		w.status.OKStreak++
-		w.status.FailStreak = 0
-	} else {
-		w.status.FailStreak++
+		w.status.LastError = ""
+	} else if interrupted {
 		w.status.OKStreak = 0
 		// Keep the first failing check's detail: it is the actionable one.
 		for _, r := range results {
@@ -388,7 +421,7 @@ func (w *Watchdog) alertOnCheckTransitions(results []CheckResult) {
 		return
 	}
 	for _, r := range results {
-		if r.Skipped {
+		if r.Skipped || r.Unknown {
 			continue
 		}
 		failing := !r.OK

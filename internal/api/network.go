@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"net"
 	"net/http"
 	"os"
 	"os/exec"
@@ -186,41 +185,6 @@ func (s *Server) writeRuntimeEnv() error {
 	return nil
 }
 
-// validateClientSubnet mirrors what iproute.sh and the renderer can actually
-// consume: a CIDR, IPv4, normalised (host bits clear).
-//
-// ingressIP is node.ingress_ip — the address diverted traffic lands on. If the
-// segment cannot contain it the operator has almost certainly swapped the two
-// fields; catching it here beats debugging an empty data path.
 func validateClientSubnet(s, ingressIP string) error {
-	if s == "" {
-		return fmt.Errorf("client_subnet must not be empty")
-	}
-	if strings.ContainsAny(s, " \t\n\r") {
-		return fmt.Errorf("client_subnet must not contain whitespace")
-	}
-	ip, ipnet, err := net.ParseCIDR(s)
-	if err != nil {
-		return fmt.Errorf("client_subnet %q is not a CIDR: %w", s, err)
-	}
-	if ip.To4() == nil {
-		return fmt.Errorf("client_subnet %q must be IPv4 (TPROXY rules are IPv4-only)", s)
-	}
-	ones, bits := ipnet.Mask.Size()
-	if ones > bits-1 {
-		return fmt.Errorf("client_subnet %q is a single host — the diverted segment must cover more than one address", s)
-	}
-	if ones < 8 {
-		return fmt.Errorf("client_subnet %q is wider than /8 — that would divert effectively the whole internet", s)
-	}
-	// Host bits set (e.g. 192.168.0.5/16) would make iptables match the
-	// network anyway, but the API would report a subnet that is not what
-	// the rules use. Reject rather than silently normalise.
-	if !ip.Equal(ipnet.IP) {
-		return fmt.Errorf("client_subnet %q has host bits set; use the network address %s", s, ipnet.IP)
-	}
-	if tip := net.ParseIP(ingressIP); tip != nil && !ipnet.Contains(tip) {
-		return fmt.Errorf("client_subnet %q does not contain ingress_ip %s — diverted traffic would never arrive", s, ingressIP)
-	}
-	return nil
+	return config.ValidateClientSubnet(s, ingressIP)
 }

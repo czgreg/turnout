@@ -311,6 +311,10 @@ func (s *Server) handleProxiesSelect(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	dto.Selector = strings.TrimSpace(dto.Selector)
+	if s.takeoverActive() && dto.Selector != "out" && dto.Selector != "pin" {
+		http.Error(w, "selector owned by takeover controller", http.StatusConflict)
+		return
+	}
 	dto.Name = strings.TrimSpace(dto.Name)
 	if dto.Selector == "" || dto.Name == "" {
 		http.Error(w, `body must include "selector" and "name" (e.g. {"selector":"out","name":"default-pool"})`, http.StatusBadRequest)

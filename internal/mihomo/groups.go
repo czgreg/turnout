@@ -115,6 +115,9 @@ func (r *Renderer) buildProxyGroups(outbounds []subscribe.Outbound) []map[string
 		intervalSec = 30
 	}
 
+	if r.topology != nil {
+		return r.takeoverGroups(outbounds, probeURL, intervalSec)
+	}
 	groups := []map[string]any{
 		{
 			"name": outSelector,

@@ -302,7 +302,7 @@ func (r *Renderer) buildRules(outbounds []subscribe.Outbound) ([]string, map[str
 		members := r.poolDispatchMembers(p, classTags, classDefaultPool)
 		classPerTerm := p.PerTerminalEnabled() &&
 			r.node.ClientSubnet != "" &&
-			len(members) >= perTerminalFallbackDepth
+			(r.topology != nil || len(members) >= perTerminalFallbackDepth)
 		subName := "perterm-" + p.Name
 		if classPerTerm {
 			if slices := r.perTerminalSlicesFor(members, r.presentBackups(p.Name, outbounds), poolGroupPrefix(p.Name), p.Name,
