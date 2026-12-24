@@ -316,6 +316,21 @@ takeover:
   enabled: false
   daily_mib: 512
   targets: []
+  # 连接级对冲：主线失败或迟迟没有回应时，同一个连接改从组合里的另一条
+  # 线路再发一次，先有回应的胜出。只在数据面是本仓库的转发程序时生效
+  # （scripts/stage.sh ENGINE=embedded）；官方引擎会忽略它。
+  # 上线顺序、观察项和回退见 docs/forwarder.md。
+  # hedge:
+  #   mode: off                # off | observe（只计数，不改变转发）| hedge
+  #   scope: []                # 只对这些客户端网段生效；空 = 全部客户端
+  #   sticky_pools: []         # 需要稳定出口的分类池（例如 AI）：更晚对冲、更久不回切
+  #   stall_after_ms: 0        # >0：线路确认失效后，关闭等待回应超过此时间的存量连接；0 = 不处理
+  #   # 以下留空用内置默认值，单位见字段名：
+  #   # delay_min_ms: 150      # 对冲延迟下限；延迟取线路近期耗时的 99 分位
+  #   # delay_max_ms: 1500     # 对冲延迟上限
+  #   # sticky_delay_min_ms: 400
+  #   # hold_seconds: 120      # 线路被判失效后，新连接绕开它的时间
+  #   # sticky_hold_seconds: 1800
 
 # ─────────────────────────────────────────────────────────────
 # 自检与降级

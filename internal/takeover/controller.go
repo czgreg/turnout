@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/turnout-gateway/turnout-gateway/internal/config"
+	"github.com/turnout-gateway/turnout-gateway/internal/linestat"
 	"github.com/turnout-gateway/turnout-gateway/internal/mihomo"
 	"github.com/turnout-gateway/turnout-gateway/internal/nodescorer"
 	"github.com/turnout-gateway/turnout-gateway/internal/notify"
@@ -28,19 +29,20 @@ type view struct {
 }
 
 type Status struct {
-	Enabled            bool      `json:"enabled"`
-	RecoveringTopology bool      `json:"recovering_topology,omitempty"`
-	Generation         string    `json:"generation"`
-	Units              int       `json:"units"`
-	Active             int       `json:"active_units"`
-	LastCheck          time.Time `json:"last_check"`
-	LastEvent          string    `json:"last_event"`
-	LastError          string    `json:"last_error,omitempty"`
-	PublishError       string    `json:"publish_error,omitempty"`
-	Trial              string    `json:"trial_unit,omitempty"`
-	Recovering         int       `json:"recovering_units"`
-	ReservedBytes      int64     `json:"reserved_bytes"`
-	DNSNode            string    `json:"dns_node,omitempty"`
+	Enabled            bool        `json:"enabled"`
+	RecoveringTopology bool        `json:"recovering_topology,omitempty"`
+	Generation         string      `json:"generation"`
+	Units              int         `json:"units"`
+	Active             int         `json:"active_units"`
+	LastCheck          time.Time   `json:"last_check"`
+	LastEvent          string      `json:"last_event"`
+	LastError          string      `json:"last_error,omitempty"`
+	PublishError       string      `json:"publish_error,omitempty"`
+	Trial              string      `json:"trial_unit,omitempty"`
+	Recovering         int         `json:"recovering_units"`
+	ReservedBytes      int64       `json:"reserved_bytes"`
+	DNSNode            string      `json:"dns_node,omitempty"`
+	Lines              LinesStatus `json:"lines"`
 }
 
 type trial struct {
@@ -103,6 +105,19 @@ type Controller struct {
 	admissionCursor      map[string]int
 	dnsMu                sync.Mutex
 	dns                  dnsHealth
+	// The forwarder's line report as read in the current pass; nil with the
+	// stock engine. report_ is the copy the API serves.
+	lines     *linestat.Snapshot
+	report_   *linestat.Snapshot
+	urgent    bool
+	linesSeen bool
+	avoidSeen map[string]time.Time
+	// The watcher's side of distress handling; see watchLines.
+	forwarder  atomic.Bool
+	relieving  atomic.Bool
+	cancelPass atomic.Pointer[context.CancelFunc]
+	dueMu      sync.Mutex
+	due        map[string]time.Time
 }
 
 func New(r *mihomo.Renderer, cfg config.TakeoverConfig, api config.ClashAPIConfig, source *subscribe.Manager, apply func(context.Context, string) error, observer *nodescorer.Scorer, emit func(notify.Event)) (*Controller, error) {
@@ -175,6 +190,8 @@ func (c *Controller) Run(ctx context.Context) {
 	}
 	c.mu.Unlock()
 	go c.runDNS(ctx)
+	wake := make(chan struct{}, 1)
+	go c.watchLines(ctx, wake)
 	timer := time.NewTimer(0)
 	defer timer.Stop()
 	for {
@@ -182,6 +199,13 @@ func (c *Controller) Run(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-timer.C:
+		case <-wake:
+			if !timer.Stop() {
+				select {
+				case <-timer.C:
+				default:
+				}
+			}
 		}
 		c.cycle(ctx)
 		timer.Reset(c.nextWake())
@@ -191,6 +215,10 @@ func (c *Controller) nextWake() time.Duration {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	wait := 10 * time.Second
+	if c.urgent {
+		// Users are failing on both lines of a pair. Come back at once.
+		wait = time.Second
+	}
 	if p := c.state.Pending; p != nil {
 		now := c.now()
 		if !p.Verification.Next.IsZero() && !now.Before(p.Verification.Next) {
@@ -209,7 +237,9 @@ func (c *Controller) cycle(ctx context.Context) {
 	if v := c.view.Load(); v != nil && c.state.Install == nil && c.authorized(v.plan) {
 		before := c.state.Pending
 		check, cancel := context.WithTimeout(ctx, 42*time.Second)
+		c.cancelPass.Store(&cancel)
 		err := c.step(check, v.plan)
+		c.cancelPass.Store(nil)
 		cancel()
 		if p := c.state.Pending; before == nil && p != nil && !p.Applied.IsZero() && err == nil {
 			// Never make admission wait for a scheduler tick after a confirmed PUT.

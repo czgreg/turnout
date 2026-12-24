@@ -123,6 +123,9 @@ type Renderer struct {
 	stateMu *sync.RWMutex
 	// Non-nil only on the private render snapshot of a takeover publication.
 	topology *Topology
+
+	// hedge is rendered as the `turnout:` section of a takeover topology.
+	hedge config.HedgeConfig
 }
 
 // WithLoadBalance sets the load-balance behavior. perTerminal=true emits
@@ -140,6 +143,13 @@ func (r *Renderer) WithLoadBalance(perTerminal bool) *Renderer {
 // path overwrites this on subsequent reloads.
 func (r *Renderer) WithRoutingMembers(members []string) *Renderer {
 	r.routingMembers = append([]string(nil), members...)
+	return r
+}
+
+// WithHedge attaches the forwarder's line-group settings. They are rendered
+// only into a takeover topology and only when the mode is not off.
+func (r *Renderer) WithHedge(h config.HedgeConfig) *Renderer {
+	r.hedge = h
 	return r
 }
 

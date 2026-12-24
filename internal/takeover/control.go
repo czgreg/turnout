@@ -32,6 +32,7 @@ func (c *Controller) step(ctx context.Context, t *mihomo.Topology) (err error) {
 		defer func() { err = errors.Join(err, fmt.Errorf("connection telemetry: %w", telemetryErr)) }()
 	}
 	c.observe(t, ps)
+	c.readLines(ctx, t)
 	now := c.now()
 	w := &c.work
 	w.init()
@@ -64,6 +65,15 @@ func (c *Controller) step(ctx context.Context, t *mihomo.Topology) (err error) {
 		}
 	}
 	check := func(p *trial) error { return c.verify(ctx, t, ps, connections, p, c.now(), telemetryErr == nil) }
+	if c.urgent && !c.state.Unverified && !c.rescueOnly {
+		c.relieving.Store(true)
+		acted, soon, e := c.relieve(ctx, t, ps, connections, now, telemetryErr == nil)
+		c.relieving.Store(false)
+		// With a rescue only seconds away, nothing slow is started.
+		if e != nil || acted || soon {
+			return e
+		}
+	}
 	if p := c.state.Pending; p != nil {
 		leaf := ps[p.After].Now
 		if ps[p.Unit].Now != p.After || leaf != t.Pairs[p.After][0] || !now.Before(p.Started.Add(lease)) || c.state.Unverified || c.rescueOnly {
@@ -286,6 +296,12 @@ func (c *Controller) patrol(ctx context.Context, t *mihomo.Topology, ps map[stri
 		return false, nil
 	}
 	units := groups[best]
+	c.sortByActivity(units)
+	return c.inspectRoute(ctx, t, ps, best, units, now, nil)
+}
+
+func (c *Controller) sortByActivity(units []string) {
+	w := &c.work
 	slices.SortFunc(units, func(a, b string) int {
 		if n := w.active[b].Compare(w.active[a]); n != 0 {
 			return n
@@ -298,34 +314,67 @@ func (c *Controller) patrol(ctx context.Context, t *mihomo.Topology, ps map[stri
 		}
 		return 0
 	})
+}
+
+// inspectRoute probes the line a pair is on and, once its loss is confirmed,
+// moves the pair's units elsewhere. Without a line report the loss is
+// confirmed by two failed probes at least ten seconds apart. distress, when
+// set, is since when real connections have been failing on both lines of the
+// pair: ten seconds of that and one failed probe confirm it as well.
+func (c *Controller) inspectRoute(ctx context.Context, t *mihomo.Topology, ps map[string]proxy, best string, units []string, now time.Time, distress *time.Time) (bool, error) {
 	u := units[0]
-	r := w.route(best)
+	r := c.work.route(best)
 	leaf := ps[best].Now
+	if leaf != r.leaf {
+		r.failedAt = time.Time{}
+		r.wave = nil
+	}
 	r.checked, r.leaf, r.down = now, leaf, bothDown(ps, t.Pairs[best])
 	r.hardDue = now.Add(time.Minute)
 	if !slices.Contains(t.Pairs[best], leaf) {
 		return false, c.drift(u)
 	}
-	if c.testPath(ctx, leaf) != disconnected {
-		r.failedAt = time.Time{}
-		r.wave = nil
-		return false, ctx.Err()
+	// A probe that failed at any point of the same distress stands: real
+	// connections have kept failing on both lines ever since.
+	probed := distress != nil && !r.failedAt.IsZero() && !r.failedAt.Before(*distress)
+	began := now
+	if !probed {
+		if c.testPath(ctx, leaf) != disconnected {
+			r.failedAt = time.Time{}
+			r.wave = nil
+			return false, ctx.Err()
+		}
+		now = c.now()
 	}
 	r.hardDue = now.Add(10 * time.Second)
-	if r.failedAt.IsZero() || now.Sub(r.failedAt) > time.Minute {
-		r.failedAt = now
-		r.awaiting = true
-		r.wave = nil
-		return true, nil
-	}
-	if now.Sub(r.failedAt) < 10*time.Second {
-		return true, nil
+	failed := []string{leaf}
+	if distress != nil {
+		// Real connections failed on every line of the pair.
+		failed = t.Pairs[best]
+		if age := c.lines.At.Sub(*distress); age < distressFor {
+			if !probed {
+				r.failedAt, r.awaiting = now, true
+			}
+			// Come back when the ten seconds are up, with a fresh report.
+			c.setDistressDue(best, maxTime(now, began.Add(distressFor-age)))
+			return true, nil
+		}
+	} else {
+		if r.failedAt.IsZero() || now.Sub(r.failedAt) > time.Minute {
+			r.failedAt = now
+			r.awaiting = true
+			r.wave = nil
+			return true, nil
+		}
+		if now.Sub(r.failedAt) < 10*time.Second {
+			return true, nil
+		}
 	}
 	r.failedAt = now
 	r.awaiting = false
 	if wave := r.wave; wave != nil {
 		leader := c.pending(wave.leader)
-		if now.Before(wave.due) || leader != nil && !leader.Recover && leader.After == wave.dest {
+		if distress == nil && now.Before(wave.due) || leader != nil && !leader.Recover && leader.After == wave.dest {
 			return true, nil
 		}
 		if leader == nil && ps[wave.leader].Now == wave.dest && ps[wave.dest].Now == t.Pairs[wave.dest][0] && c.reachable(ctx, wave.leader) {
@@ -333,15 +382,19 @@ func (c *Controller) patrol(ctx context.Context, t *mihomo.Topology, ps map[stri
 		}
 		r.wave = nil
 	}
-	dest := c.rescueChoice(ctx, t, ps, u, best, []string{leaf})
+	dest := c.rescueChoice(ctx, t, ps, u, best, failed)
 	if dest != "" {
 		if err := c.begin(ctx, t, u, best, dest, "rescue"); err != nil {
 			return true, err
 		}
 		r.wave = &rescueWave{leader: u, dest: dest, width: 4, due: c.now().Add(20 * time.Second)}
+		if distress != nil {
+			c.setDistressDue(best, c.now())
+		}
 		return true, nil
 	}
 	r.hardDue = c.now().Add(20 * time.Second)
+	c.setDistressDue(best, r.hardDue)
 	if !now.Before(r.alertDue) {
 		c.event("rescue_failed", u, "no verified rescue for "+best, true)
 		r.alertDue = now.Add(5 * time.Minute)
