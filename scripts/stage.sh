@@ -3,7 +3,8 @@
 #
 # Outputs $OUT_DIR/turnout-stage.tgz containing:
 #   turnout-gateway          (linux/amd64, built from this checkout, version-stamped)
-#   mihomo                (1.19.x linux/amd64, the data plane)
+#   mihomo                (1.19.x linux/amd64, the data plane: the stock
+#                          release, or this repo's forwarder with ENGINE=embedded)
 #   geoip.metadb          (mihomo's MaxMind DB; required by geoip routing rules)
 #   gateway.yaml          (operator-supplied; defaults to ./gateway.yaml)
 #   <deploy/node/* files> (install.sh, *.service, nft.conf.tmpl,
@@ -22,6 +23,7 @@
 # Env overrides:
 #   GATEWAY_YAML       path to gateway.yaml (default: ./gateway.yaml)
 #   MIHOMO_VERSION     mihomo version       (default: 1.19.26)
+#   ENGINE             official | embedded  (default: official; see step 2)
 #   STAGE_CACHE        cache dir for downloaded binaries (default: ./.cache)
 #   OUT_DIR            output directory (default: ./build)
 #   GOARCH             target arch (default: amd64; set arm64 for ARM nodes)
@@ -36,6 +38,7 @@ MIHOMO_VERSION="${MIHOMO_VERSION:-1.19.26}"
 STAGE_CACHE="${STAGE_CACHE:-./.cache}"
 OUT_DIR="${OUT_DIR:-./build}"
 GOARCH="${GOARCH:-amd64}"
+ENGINE="${ENGINE:-official}"
 
 log() { printf '[stage] %s\n' "$*"; }
 fail() { printf '[stage][FAIL] %s\n' "$*" >&2; exit 1; }
@@ -85,18 +88,39 @@ GOOS=linux GOARCH="$GOARCH" CGO_ENABLED=0 go build \
   -o "$STAGE_DIR/turnout-healthwatch" ./cmd/healthwatch
 ls -lh "$STAGE_DIR/turnout-healthwatch" | awk '{print "[stage] turnout-healthwatch", $5}'
 
-# 2. mihomo data-plane binary. Use the "compatible" build (non-AMD64-v3)
-# so it also runs on older node hardware that lacks AVX2.
-M_PKG="mihomo-linux-${GOARCH}-compatible-v${MIHOMO_VERSION}"
-M_GZ="$STAGE_CACHE/${M_PKG}.gz"
-if [ ! -f "$M_GZ" ]; then
-  url="https://github.com/MetaCubeX/mihomo/releases/download/v${MIHOMO_VERSION}/${M_PKG}.gz"
-  log "downloading $url"
-  curl -fsSL "$url" -o "$M_GZ" || fail "could not download mihomo"
-fi
-gunzip -c "$M_GZ" > "$STAGE_DIR/mihomo"
+# 2. Data-plane binary, installed as `mihomo` either way.
+#
+#   ENGINE=official  (default) the stock mihomo release. Use the "compatible"
+#                    build (non-AMD64-v3) so it also runs on older node
+#                    hardware that lacks AVX2.
+#   ENGINE=embedded  this repository's forwarder (cmd/forwarder): the same
+#                    engine version linked as a library, plus the line group.
+#                    It takes the same command line and the same config, so
+#                    switching back is a redeploy with ENGINE=official.
+case "$ENGINE" in
+  official)
+    M_PKG="mihomo-linux-${GOARCH}-compatible-v${MIHOMO_VERSION}"
+    M_GZ="$STAGE_CACHE/${M_PKG}.gz"
+    if [ ! -f "$M_GZ" ]; then
+      url="https://github.com/MetaCubeX/mihomo/releases/download/v${MIHOMO_VERSION}/${M_PKG}.gz"
+      log "downloading $url"
+      curl -fsSL "$url" -o "$M_GZ" || fail "could not download mihomo"
+    fi
+    gunzip -c "$M_GZ" > "$STAGE_DIR/mihomo"
+    ;;
+  embedded)
+    linked=$(go list -m -f '{{.Version}}' github.com/metacubex/mihomo)
+    [ "$linked" = "v${MIHOMO_VERSION}" ] \
+      || fail "forwarder links mihomo $linked but MIHOMO_VERSION is ${MIHOMO_VERSION}; they must match"
+    log "building forwarder (linux/$GOARCH, engine $linked, version=$VERSION)"
+    GOOS=linux GOARCH="$GOARCH" GOAMD64=v1 CGO_ENABLED=0 go build -trimpath \
+      -ldflags="-s -w -X github.com/turnout-gateway/turnout-gateway/internal/forwarder.Version=$VERSION" \
+      -o "$STAGE_DIR/mihomo" ./cmd/forwarder
+    ;;
+  *) fail "ENGINE must be official or embedded, got: $ENGINE" ;;
+esac
 chmod 0755 "$STAGE_DIR/mihomo"
-ls -lh "$STAGE_DIR/mihomo" | awk '{print "[stage] mihomo", $5}'
+ls -lh "$STAGE_DIR/mihomo" | awk -v e="$ENGINE" '{print "[stage] mihomo (" e ")", $5}'
 
 # geoip.metadb — mihomo's geoip-cn routing rule requires this MaxMind DB;
 # without it mihomo refuses to load geoip rule-sets.

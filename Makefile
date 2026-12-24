@@ -85,6 +85,14 @@ build-linux:  ## 交叉编译 linux/amd64（部署用）
 	  -o build/turnout-gateway-linux-amd64 ./cmd/gateway
 	@echo "  built build/turnout-gateway-linux-amd64  version=$(VERSION)"
 
+.PHONY: build-forwarder
+build-forwarder:  ## 交叉编译转发程序（嵌入 mihomo 引擎，GPL-3.0，见 internal/forwarder/LICENSE.md）
+	@mkdir -p build
+	GOOS=$(GOOS) GOARCH=$(GOARCH) GOAMD64=v1 CGO_ENABLED=0 go build -trimpath \
+	  -ldflags='-s -w -X github.com/turnout-gateway/turnout-gateway/internal/forwarder.Version=$(VERSION)' \
+	  -o build/turnout-forwarder-$(GOOS)-$(GOARCH) ./cmd/forwarder
+	@echo "  built build/turnout-forwarder-$(GOOS)-$(GOARCH)  version=$(VERSION)"
+
 .PHONY: ui
 ui:  ## 构建 Web 控制台：web/ → internal/api/ui/（需 Node 20.19+；产物要一起提交）
 	cd web && npm ci && npm run build
@@ -109,6 +117,10 @@ stage:  ## 打全量部署 tarball (build/turnout-stage.tgz)
 .PHONY: deploy
 deploy: check-node build-linux  ## ⚡ 热替换二进制 + 重启 (~10s)  NODE=ops@<host>
 	scripts/deploy.sh --skip-build $(NODE_HOST)
+
+.PHONY: deploy-engine
+deploy-engine: check-node  ## 只换数据面程序并重启（会断开全部连接）  NODE=ops@<host> ENGINE=embedded|official
+	REMOTE_USER=$(word 1,$(subst @, ,$(NODE))) ENGINE=$(ENGINE) scripts/deploy-engine.sh $(NODE_HOST)
 
 .PHONY: deploy-yaml
 deploy-yaml: check-node  ## 仅推 gateway.yaml + 重启  NODE=ops@<host> GATEWAY_YAML=./path/to/yaml

@@ -84,6 +84,11 @@ func (r *Renderer) Compile(out []subscribe.Outbound, previous map[string]Prefere
 		listen(LiveSelector(i), config.TakeoverLivePortFor(i))
 	}
 	doc["listeners"] = list
+	// The stock engine ignores this key. Leaving it out while the line group
+	// is off keeps the generation, and therefore the running engine, as is.
+	if section := snapshot.hedge.Section(t.stickyGroups(snapshot.hedge.StickyPools)); section != nil {
+		doc["turnout"] = section
+	}
 	raw, err := json.Marshal(doc)
 	if err != nil {
 		return nil, nil, err
@@ -108,6 +113,21 @@ func (r *Renderer) Compile(out []subscribe.Outbound, previous map[string]Prefere
 	}
 	data, err := yaml.Marshal(doc)
 	return data, t, err
+}
+
+// stickyGroups lists the fallback groups that serve the given pools.
+func (t *Topology) stickyGroups(pools []string) []string {
+	var groups []string
+	for _, class := range pools {
+		groups = append(groups, t.Choices[class]...)
+		for ip, node := range t.Pins[class] {
+			if name := PinGroupName(class, ip, node); len(t.Pairs[name]) > 0 {
+				groups = append(groups, name)
+			}
+		}
+	}
+	sort.Strings(groups)
+	return slices.Compact(groups)
 }
 
 func (r *Renderer) takeoverGroups(out []subscribe.Outbound, url string, interval int) []map[string]any {

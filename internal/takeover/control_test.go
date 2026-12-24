@@ -11,12 +11,14 @@ import (
 	"time"
 
 	"github.com/turnout-gateway/turnout-gateway/internal/config"
+	"github.com/turnout-gateway/turnout-gateway/internal/linestat"
 	"github.com/turnout-gateway/turnout-gateway/internal/mihomo"
 	"github.com/turnout-gateway/turnout-gateway/internal/subscribe"
 	"gopkg.in/yaml.v3"
 )
 
 type simulation struct {
+	report    *linestat.Snapshot
 	ps        map[string]proxy
 	conns     []connection
 	writes    int
@@ -27,6 +29,7 @@ type simulation struct {
 	overload  bool
 }
 
+func (e *simulation) lines(context.Context) (*linestat.Snapshot, error) { return e.report, nil }
 func (e *simulation) inspect(context.Context) (map[string]proxy, []connection, error) {
 	return e.ps, e.conns, nil
 }

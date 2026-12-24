@@ -207,6 +207,44 @@ curl -s -b cookiejar https://<node-ip>:18080/api/status --cacert /var/lib/turnou
 - `last_check`、`last_error`、`last_event` 分别表示最近检查、错误和调度动作。`publish_error` 单独保留最近一次发布错误，旧代继续运行不会把它清掉。拓扑已确认不等于所有业务可用。
 - 接管时 `/api/status` 的 `pool_total`、`pool_size`、`pool_eligible` 只统计默认池候选、已分配主节点和通过存活门槛的候选，不混入分类专属节点。`/api/watchdog/status` 的出口检查中 `unknown` 不是失败；`collecting` 表示同一 `generation` 仍在收集本轮证据。
 
+- `lines` 只在数据面是本仓库的转发程序（`ENGINE=embedded`）时出现：`forwarder` 是转发程序版本，`mode` 是 `takeover.hedge.mode`，`at` 是最近一次读到线路报告的时间，`avoided` 是最近 30 分钟内被真实流量判为失效、新连接正在绕开的线路，`distress` 是用户在主备两条线路上都失败、正在等待救援的组合。使用官方引擎时没有这个字段。
+
+## GET /api/takeover/lines
+
+沿用控制台登录会话。返回控制器最近一次读到的线路报告，即转发程序 `/turnout/lines` 的原样内容；使用官方引擎或尚未读到时返回 `{"available": false}`。
+
+```json
+{
+  "mode": "hedge",
+  "forwarder": "v1.2.3",
+  "engine": "v1.19.26",
+  "reloads": 4,
+  "at": "2026-01-01T00:00:00Z",
+  "members": {
+    "<线路名>": {
+      "dials": 1200, "dial_fails": 3, "lead": 1100,
+      "ok": 2, "slow": 1, "dead": 2, "no_response": 0,
+      "hedges": 5, "would_hedge": 0, "reaped": 0,
+      "dial_p50_ms": 38, "dial_p99_ms": 210, "first_p50_ms": 120, "first_p99_ms": 640, "samples": 256,
+      "avoided_at": "2026-01-01T00:00:00Z"
+    }
+  },
+  "groups": {
+    "<主备组名>": {
+      "now": "<线路名>", "conns": 1100, "hedged_dials": 3, "hedged_first": 2,
+      "alt_won": 4, "both_dead": 0, "unhedged": 12,
+      "distress": {"since": "…", "last": "…", "count": 5, "destinations": 3}
+    }
+  }
+}
+```
+
+- 计数从转发程序启动起累计，重载不清零；两次读取的差值就是这段时间内发生的事。耗时取每条线路最近 256 个连接，单位毫秒。
+- `ok`、`slow`、`dead` 只在同一个连接里另一条线路也有结果时才记：主线先应答记 `ok`；备线先应答、主线在宽限时间内也应答记 `slow`；主线报错或宽限时间内不应答记 `dead`。`no_response` 是没有对照的连接在收到任何数据前结束的次数，只作参考，不触发任何动作。
+- `hedges` 是以该线路为主线、另一条线路被拉进来的连接数；`would_hedge` 是观察模式下“如果开着对冲，这次会触发”的连接数；`reaped` 是因为线路失效而被主动关闭的等待中连接数（`stall_after_ms` 为 0 时恒为 0）。
+- `unhedged` 是首包不是完整 TLS ClientHello、因此没有做首包对冲的连接数。`both_dead` 是两条线路都失败的连接数；`distress` 只在连续出现这种连接且期间没有任何成功时存在，`destinations` 是涉及的不同目的地数量（转发程序只保存目的地的哈希）。
+- 字段含义和上线时各自看什么见 [转发程序运行说明](forwarder.md)。
+
 接管模式下只有 `out` 和 `pin` 允许通过 `/api/proxies/select` 手动选择，旧 `/api/pool/rollback` 不可用（409）。单终端钉住仍通过 `/api/pool/terminal` 配置。运行约束及自动故障恢复见 [接管运行说明](takeover.md)。
 
 ## GET /api/status

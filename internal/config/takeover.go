@@ -36,14 +36,21 @@ func TakeoverLiveLanes(nodes int) int {
 
 // Targets are operator-approved static HTTPS objects, never URLs observed on clients.
 type TakeoverConfig struct {
-	Enabled  bool     `yaml:"enabled"`
-	Targets  []string `yaml:"targets"`
-	DailyMiB int      `yaml:"daily_mib"`
+	Enabled  bool        `yaml:"enabled"`
+	Targets  []string    `yaml:"targets"`
+	DailyMiB int         `yaml:"daily_mib"`
+	Hedge    HedgeConfig `yaml:"hedge"`
 }
 
 func (c *Config) validateTakeover() error {
 	t := &c.Takeover
+	if err := t.Hedge.validate(c.Pools); err != nil {
+		return err
+	}
 	if !t.Enabled {
+		if t.Hedge.Active() {
+			return fmt.Errorf("takeover.hedge requires takeover.enabled")
+		}
 		return nil
 	}
 	if !c.LoadBalance.PerTerminal || c.NodeQualify.PoolMode != "auto" || !c.NodeQualify.Enabled || len(c.NodeQualify.PoolMembers) > 0 || len(c.NodeQualify.EmergencyPromoteChain) > 0 {

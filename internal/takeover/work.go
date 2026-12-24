@@ -15,11 +15,13 @@ import (
 type routeWork struct {
 	awaiting                                         bool
 	hardDue, screenDue, backupDue, alertDue, checked time.Time
-	down                                             bool
-	failedAt                                         time.Time
-	leaf                                             string
-	rescue, candidate, screen                        int
-	wave                                             *rescueWave
+	// distressDue is when a pair whose users are failing is looked at again.
+	distressDue               time.Time
+	down                      bool
+	failedAt                  time.Time
+	leaf                      string
+	rescue, candidate, screen int
+	wave                      *rescueWave
 }
 
 type rescueWave struct {

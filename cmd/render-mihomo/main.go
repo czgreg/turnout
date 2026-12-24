@@ -65,7 +65,8 @@ func main() {
 		WithSubscriptions(cfg.Subscriptions).
 		WithPools(cfg.Pools).
 		WithTerminalPins(cfg.TerminalPins).
-		WithLoadBalance(cfg.LoadBalance.PerTerminal)
+		WithLoadBalance(cfg.LoadBalance.PerTerminal).
+		WithHedge(cfg.Takeover.Hedge)
 	var body []byte
 	if cfg.Takeover.Enabled {
 		body, _, err = r.Compile(mgr.AllOutbounds(), nil)

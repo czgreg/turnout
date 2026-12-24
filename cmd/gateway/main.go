@@ -157,7 +157,8 @@ func main() {
 		WithSubscriptions(cfg.Subscriptions).
 		WithPools(cfg.Pools).
 		WithTerminalPins(cfg.TerminalPins).
-		WithLoadBalance(cfg.LoadBalance.PerTerminal)
+		WithLoadBalance(cfg.LoadBalance.PerTerminal).
+		WithHedge(cfg.Takeover.Hedge)
 	// Manual mode: pin the per-terminal routing set to the operator-owned
 	// PoolMembers list before any render runs. This protects against the
 	// 10s warmup window where a subscription refresh could otherwise

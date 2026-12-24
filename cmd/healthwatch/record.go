@@ -10,6 +10,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"github.com/turnout-gateway/turnout-gateway/internal/linestat"
 )
 
 // Sample is one JSONL record. Field groups are pointer/omitempty so a broken
@@ -18,6 +20,7 @@ type Sample struct {
 	TS       string         `json:"ts"`
 	Health   HealthPart     `json:"health"`
 	Watchdog *Watchdog      `json:"watchdog,omitempty"`
+	Lines    *LinesPart     `json:"lines,omitempty"`
 	Pool     *PoolPart      `json:"pool,omitempty"`
 	Churn    *ChurnPart     `json:"churn,omitempty"`
 	Reload   ReloadPart     `json:"reload"`
@@ -43,6 +46,58 @@ type Watchdog struct {
 	Enabled bool     `json:"enabled"`
 	State   string   `json:"state,omitempty"`
 	Failing []string `json:"failing,omitempty"`
+}
+
+// LinesPart is the forwarder's line report, summed over all lines. The
+// counters are cumulative since the forwarder started, so the difference
+// between two samples is what happened in between. Absent with the stock
+// engine.
+type LinesPart struct {
+	Mode        string `json:"mode"`
+	Forwarder   string `json:"forwarder"`
+	Conns       int64  `json:"conns"`
+	HedgedDials int64  `json:"hedged_dials"`
+	HedgedFirst int64  `json:"hedged_first"`
+	AltWon      int64  `json:"alt_won"`
+	BothDead    int64  `json:"both_dead"`
+	Unhedged    int64  `json:"unhedged"`
+	DialFails   int64  `json:"dial_fails"`
+	Dead        int64  `json:"dead"`
+	Slow        int64  `json:"slow"`
+	NoResponse  int64  `json:"no_response"`
+	WouldHedge  int64  `json:"would_hedge"`
+	Reaped      int64  `json:"reaped"`
+	// Avoided is how many lines real traffic has put aside at some point;
+	// Distress is how many pairs have users failing on both lines now.
+	Avoided  int `json:"avoided"`
+	Distress int `json:"distress"`
+}
+
+func sumLines(ls *linestat.Snapshot) *LinesPart {
+	p := &LinesPart{Mode: ls.Mode, Forwarder: ls.Forwarder}
+	for _, g := range ls.Groups {
+		p.Conns += g.Conns
+		p.HedgedDials += g.HedgedDials
+		p.HedgedFirst += g.HedgedFirst
+		p.AltWon += g.AltWon
+		p.BothDead += g.BothDead
+		p.Unhedged += g.Unhedged
+		if g.Distress != nil {
+			p.Distress++
+		}
+	}
+	for _, m := range ls.Members {
+		p.DialFails += m.DialFails
+		p.Dead += m.Dead
+		p.Slow += m.Slow
+		p.NoResponse += m.NoResponse
+		p.WouldHedge += m.WouldHedge
+		p.Reaped += m.Reaped
+		if m.AvoidedAt != nil {
+			p.Avoided++
+		}
+	}
+	return p
 }
 
 type PoolPart struct {
@@ -317,6 +372,13 @@ func (s *sampler) sample(ctx context.Context, now time.Time, window time.Duratio
 	var wd watchdogResp
 	if _, _, err := s.apiJSON(ctx, "/api/watchdog/status", &wd); err == nil {
 		sample.Watchdog = &Watchdog{Enabled: wd.Enabled, State: wd.State, Failing: wd.Failing}
+	}
+
+	// 3b. What real client connections saw on each line. Only the forwarder
+	// reports this; the stock engine leaves the field out.
+	var ls linestat.Snapshot
+	if _, _, err := s.apiJSON(ctx, "/api/takeover/lines", &ls); err == nil && ls.Forwarder != "" {
+		sample.Lines = sumLines(&ls)
 	}
 
 	// 4. In-pool node health.

@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/turnout-gateway/turnout-gateway/internal/config"
+	"github.com/turnout-gateway/turnout-gateway/internal/linestat"
 	"github.com/turnout-gateway/turnout-gateway/internal/mihomo"
 )
 
@@ -56,6 +57,8 @@ type engine interface {
 	probe(context.Context, string, string, int, bool) sample
 	live(context.Context, int, string, string) sample
 	doh(context.Context, string, string) bool
+	// lines reads the forwarder's line report; nil with the stock engine.
+	lines(context.Context) (*linestat.Snapshot, error)
 }
 type clash struct {
 	api    config.ClashAPIConfig

@@ -14,6 +14,7 @@ import (
 	"github.com/turnout-gateway/turnout-gateway/internal/config"
 	"github.com/turnout-gateway/turnout-gateway/internal/configstore"
 	"github.com/turnout-gateway/turnout-gateway/internal/dataplane"
+	"github.com/turnout-gateway/turnout-gateway/internal/linestat"
 	"github.com/turnout-gateway/turnout-gateway/internal/nodeinfo"
 	"github.com/turnout-gateway/turnout-gateway/internal/nodescorer"
 	"github.com/turnout-gateway/turnout-gateway/internal/notify"
@@ -180,6 +181,17 @@ func NewServer(deps Deps) *Server {
 			return
 		}
 		writeJSON(w, http.StatusOK, map[string]bool{"enabled": false})
+	}))
+	// The forwarder's line report as the controller last read it. With the
+	// stock engine, or before the first pass, there is none.
+	mux.HandleFunc("GET /api/takeover/lines", s.auth(func(w http.ResponseWriter, r *http.Request) {
+		if owner, ok := s.deps.Renderer.(interface{ TakeoverLines() *linestat.Snapshot }); ok {
+			if report := owner.TakeoverLines(); report != nil {
+				writeJSON(w, http.StatusOK, report)
+				return
+			}
+		}
+		writeJSON(w, http.StatusOK, map[string]bool{"available": false})
 	}))
 	mux.HandleFunc("GET /api/watchdog/status", s.auth(s.handleWatchdogStatus))
 	mux.HandleFunc("GET /api/status", s.auth(s.handleStatus))
