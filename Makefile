@@ -184,7 +184,7 @@ watchdog: check-node  ## GET /api/watchdog/status（旁挂健康；不健康时 
 
 .PHONY: opscheck
 opscheck: check-node  ## 运行一次运营周期检查（读节点上的采样记录，输出 PASS/WARN/FAIL）  NODE=ops@<host>
-	@$(SSH) '/usr/local/bin/turnout-opscheck'
+	@$(SSH) 'sudo -n bash -c "/usr/local/bin/turnout-opscheck"'
 
 .PHONY: opslog
 opslog: check-node  ## 查看节点上最近的运营检查结论（JSONL，默认最近 20 条）  NODE=ops@<host> [LINES=50]
