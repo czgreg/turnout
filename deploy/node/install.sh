@@ -238,6 +238,10 @@ install_turnout() {
     install -m 0755 "$SCRIPT_DIR/turnout-healthwatch" /usr/local/bin/turnout-healthwatch
     log "turnout-healthwatch installed"
   fi
+  if [ -x "$SCRIPT_DIR/turnout-opscheck" ]; then
+    install -m 0755 "$SCRIPT_DIR/turnout-opscheck" /usr/local/bin/turnout-opscheck
+    log "turnout-opscheck installed"
+  fi
 
   # Working dirs.
   install -d -m 0755 /etc/turnout /var/lib/turnout
@@ -463,7 +467,7 @@ EOF
 
 install_units() {
   # Install the control plane, data plane, health sampler and kernel-rule units.
-  for unit in turnout-mihomo.service turnout-gateway.service turnout-nft.service turnout-healthwatch.service; do
+  for unit in turnout-mihomo.service turnout-gateway.service turnout-nft.service turnout-healthwatch.service turnout-opscheck.service turnout-opscheck.timer; do
     [ -f "$SCRIPT_DIR/$unit" ] || continue
     install -m 0644 "$SCRIPT_DIR/$unit" "/etc/systemd/system/$unit"
   done
@@ -528,8 +532,12 @@ start_services() {
     systemctl enable turnout-healthwatch.service
     systemctl restart turnout-healthwatch.service
   fi
+  # Periodic operations verdict (reads healthwatch records; optional like the sampler).
+  if [ -f /etc/systemd/system/turnout-opscheck.timer ]; then
+    systemctl enable --now turnout-opscheck.timer
+  fi
 
-  systemctl --no-pager status turnout-mihomo.service turnout-gateway.service turnout-nft.service turnout-healthwatch.service \
+  systemctl --no-pager status turnout-mihomo.service turnout-gateway.service turnout-nft.service turnout-healthwatch.service turnout-opscheck.timer \
     | head -40 || true
 }
 

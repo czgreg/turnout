@@ -88,6 +88,11 @@ GOOS=linux GOARCH="$GOARCH" CGO_ENABLED=0 go build \
   -o "$STAGE_DIR/turnout-healthwatch" ./cmd/healthwatch
 ls -lh "$STAGE_DIR/turnout-healthwatch" | awk '{print "[stage] turnout-healthwatch", $5}'
 
+log "building turnout-opscheck (linux/$GOARCH)"
+GOOS=linux GOARCH="$GOARCH" CGO_ENABLED=0 go build \
+  -o "$STAGE_DIR/turnout-opscheck" ./cmd/opscheck
+ls -lh "$STAGE_DIR/turnout-opscheck" | awk '{print "[stage] turnout-opscheck", $5}'
+
 # 2. Data-plane binary, installed as `mihomo` either way.
 #
 #   ENGINE=official  (default) the stock mihomo release. Use the "compatible"
@@ -152,6 +157,8 @@ cp deploy/node/install.sh \
    deploy/node/turnout-gateway.service \
    deploy/node/turnout-nft.service \
    deploy/node/turnout-healthwatch.service \
+   deploy/node/turnout-opscheck.service \
+   deploy/node/turnout-opscheck.timer \
    "$STAGE_DIR/"
 chmod 0755 "$STAGE_DIR/install.sh" "$STAGE_DIR/iproute.sh" "$STAGE_DIR/render-rules.sh"
 log "deploy/node/* files staged"

@@ -1,0 +1,12 @@
+[Unit]
+Description=Run the turnout operations check every 5 minutes
+
+[Timer]
+OnBootSec=2min
+OnActiveSec=20s
+OnUnitActiveSec=5min
+AccuracySec=30s
+Unit=turnout-opscheck.service
+
+[Install]
+WantedBy=timers.target

@@ -182,6 +182,14 @@ verify: check-node  ## 旁挂验收：入向/回程/TPROXY/自检/分流/池/产
 watchdog: check-node  ## GET /api/watchdog/status（旁挂健康；不健康时 HTTP 503 但仍带 body）
 	@$(TURNOUT_GET)/api/watchdog/status | python3 -m json.tool
 
+.PHONY: opscheck
+opscheck: check-node  ## 运行一次运营周期检查（读节点上的采样记录，输出 PASS/WARN/FAIL）  NODE=ops@<host>
+	@$(SSH) '/usr/local/bin/turnout-opscheck'
+
+.PHONY: opslog
+opslog: check-node  ## 查看节点上最近的运营检查结论（JSONL，默认最近 20 条）  NODE=ops@<host> [LINES=50]
+	@$(SSH) 'f=$$(ls -t /var/lib/turnout/health/ops-*.jsonl 2>/dev/null | head -1); if [ -z "$$f" ]; then echo "no ops verdicts yet — is turnout-opscheck.timer active?"; else echo "$$f"; tail -n $(or $(LINES),20) "$$f"; fi'
+
 .PHONY: nodes
 nodes: check-node  ## GET /api/nodes/health (probe + passive stats)
 	@$(TURNOUT_GET)/api/nodes/health | python3 -m json.tool
