@@ -1,0 +1,19 @@
+[Unit]
+Description=turnout periodic operations check (reads healthwatch records, writes a verdict)
+After=network-online.target turnout-gateway.service turnout-healthwatch.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+# OPSCHECK_EXPECT_MODE=off|observe|hedge  (match the rollout stage in docs/forwarder.md)
+# OPSCHECK_EXPECT_FORWARDER=<version>     (optional pin)
+# OPSCHECK_EXPECT_TAKEOVER=1|0            (default 1)
+EnvironmentFile=-/etc/turnout/opscheck.env
+ExecStart=/usr/local/bin/turnout-opscheck --dir /var/lib/turnout/health
+# Read-only by default; only the verdict file under /var/lib/turnout/health
+# is written. No API session, no credentials, no config access.
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+ReadWritePaths=/var/lib/turnout/health

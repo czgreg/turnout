@@ -76,7 +76,31 @@ takeover:
 | `GET /api/takeover/status` 的 `lines` | 转发程序版本、模式、正在避让的线路、正在求救的组合 |
 | 网关事件日志 | `line_avoided`（某条线路被真实流量判为失效）、`hold`（单元被换到以另一条线路为主的组合）、`rescue` |
 | `turnout-healthwatch` 采样的 `lines` | 各计数的全局合计，累计值；两次采样相减得到区间值 |
+| `turnout-healthwatch` 采样的 `deploy` | 网关/引擎版本、订阅数、接管是否启用、`generation`、活跃与恢复中的单元数 |
+| `turnout-opscheck`（每 5 分钟 systemd timer） | 读最近的 healthwatch 采样逐项判定，写一行结论到 `/var/lib/turnout/health/ops-YYYY-MM-DD.jsonl`，结果 `pass` / `warn` / `fail` |
 | 引擎日志 | `[Turnout] <线路> failed real traffic twice in a row…` |
+
+### 周期监控（opscheck）
+
+`turnout-opscheck` 不连 API、不要凭据，只读 `healthwatch` 每分钟写下的记录，默认看最近 15 分钟（至少 5 个样本），检查：
+
+- `sampler`：最新样本不超过 3 分钟，窗口内没有超过 3 分钟的采样空洞。
+- `health` / `watchdog`：最新样本健康；窗口内出现过失败只记 `warn`。
+- `engine`：转发程序的线路报告存在、`mode` 符合预期（`OPSCHECK_EXPECT_MODE`）、版本符合预期（`OPSCHECK_EXPECT_FORWARDER`）；网关与转发程序版本不一致记 `warn`。
+- `lines`：`off` 模式下所有计数必须保持为 0（出现任何增长即 `fail`）；`observe` 模式不允许出现对冲或回收计数；`hedge` 模式下对冲比例超过连接数 10%、`both_dead` 增长或有求救组合记 `warn`。
+- `takeover`：`OPSCHECK_EXPECT_TAKEOVER`（默认 1）要求接管启用且 `active_units > 0`；`recovering_units > 2` 记 `warn`。
+- `pool` / `dns` / `direct`（`1.1.1.1:853`）/ `proxy`：池大小、DNS 探测成功率、直连 DNS、代理探测成功率。
+- `reload`：热重载失败、网关错误日志、渲染配置里 fallback 组和 per-term 规则数量。
+- `resources`：RSS、可用内存、磁盘、load。
+
+判定为 `fail` 时进程退出码 1（systemd 里显示为单元失败），`warn` 仍为 0。查看方式：
+
+```
+make opscheck NODE=<用户>@<节点>     # 立即跑一次并更新结论
+make opslog NODE=<用户>@<节点>       # 最近 20 条结论（JSONL）
+```
+
+期望随上线阶段变化时改节点上的 `/etc/turnout/opscheck.env`，例如进入第 2 步时写 `OPSCHECK_EXPECT_MODE=observe`，进入第 3 步时写 `OPSCHECK_EXPECT_MODE=hedge`；不写时只检查各模式自身的不变量，不比对阶段。
 
 线路报告不含客户端地址和访问目标；求救记录里的目的地只有哈希。
 
@@ -97,9 +121,9 @@ takeover:
 
 | 步骤 | 动作 | 通过标准 | 回退 |
 |---|---|---|---|
-| 1 | `make deploy-engine NODE=<用户>@<节点> ENGINE=embedded`，`mode` 保持 `off` | 脚本在节点上先用新程序检查现行配置，再替换，起不来自动换回。之后 `make watchdog` 健康，`/api/takeover/status` 的 `generation` 不变且没有 `publish_error`，连接数和重载耗时与之前相当 | `make deploy-engine … ENGINE=official` |
-| 2 | `mode: observe`，至少覆盖一个工作日 | `lines.mode` 为 `observe`；各线路的 `first_p99_ms` 和 `dial_p99_ms`；`would_hedge / conns`。如果这个比例远高于 1%，先调 `delay_min_ms` 再进下一步 | 改回 `off`，热重载 |
-| 3 | `mode: hedge`，`scope` 设为一个测试网段 | 测试网段：`alt_won` 增长时用户没有报障；`line_avoided` 事件之后有对应的 `hold`。其他网段的行为不变 | `scope` 留着，`mode` 改回 `observe` |
+| 1 | `make deploy-engine NODE=<用户>@<节点> ENGINE=embedded`，`mode` 保持 `off` | 脚本在节点上先用新程序检查现行配置，再替换，起不来自动换回。之后 `make watchdog` 健康，`/api/takeover/status` 的 `generation` 不变且没有 `publish_error`，连接数和重载耗时与之前相当；`make opscheck` 为 `pass`（`mode=off`、网关与转发程序版本一致） | `make deploy-engine … ENGINE=official` |
+| 2 | `mode: observe`，至少覆盖一个工作日 | `lines.mode` 为 `observe`（同时把 `OPSCHECK_EXPECT_MODE` 改成 `observe`）；各线路的 `first_p99_ms` 和 `dial_p99_ms`；`would_hedge / conns`。如果这个比例远高于 1%，先调 `delay_min_ms` 再进下一步 | 改回 `off`，热重载（期望值改回 `off`） |
+| 3 | `mode: hedge`，`scope` 设为一个测试网段 | 测试网段：`alt_won` 增长时用户没有报障；`line_avoided` 事件之后有对应的 `hold`。其他网段的行为不变（期望值改成 `hedge`） | `scope` 留着，`mode` 改回 `observe` |
 | 4 | 清空 `scope` | 同上；另看 `sticky_pools` 里各池的换出口次数（事件日志里的 `hold`）是否可接受 | 同上 |
 | 5（可选） | `stall_after_ms: 3000` | `reaped` 只在线路失效时增长；没有“长时间等待的请求被断开”的报障 | 改回 0 |
 

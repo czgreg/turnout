@@ -21,6 +21,7 @@ type Sample struct {
 	Health   HealthPart     `json:"health"`
 	Watchdog *Watchdog      `json:"watchdog,omitempty"`
 	Lines    *LinesPart     `json:"lines,omitempty"`
+	Deploy   *DeployPart    `json:"deploy,omitempty"`
 	Pool     *PoolPart      `json:"pool,omitempty"`
 	Churn    *ChurnPart     `json:"churn,omitempty"`
 	Reload   ReloadPart     `json:"reload"`
@@ -98,6 +99,21 @@ func sumLines(ls *linestat.Snapshot) *LinesPart {
 		}
 	}
 	return p
+}
+
+// DeployPart records which gateway/engine build is serving and the takeover
+// verdict, so the periodic opscheck can assert the node still matches the
+// intended deployment without an API session of its own.
+type DeployPart struct {
+	GatewayVersion  string `json:"gateway_version,omitempty"`
+	EngineVersion   string `json:"engine_version,omitempty"`
+	Subscriptions   int    `json:"subscriptions,omitempty"`
+	NodesParsed     int    `json:"nodes_parsed,omitempty"`
+	Takeover        bool   `json:"takeover_enabled"`
+	Generation      string `json:"generation,omitempty"`
+	Units           int    `json:"units,omitempty"`
+	ActiveUnits     int    `json:"active_units,omitempty"`
+	RecoveringUnits int    `json:"recovering_units,omitempty"`
 }
 
 type PoolPart struct {
@@ -262,6 +278,23 @@ type watchdogResp struct {
 	Detail  string   `json:"detail"`
 }
 
+type activeResp struct {
+	Turnout struct {
+		GatewayVersion     string `json:"gateway_version"`
+		EngineVersion      string `json:"engine_version"`
+		SubscriptionsCount int    `json:"subscriptions_count"`
+		NodesParsed        int    `json:"nodes_parsed"`
+	} `json:"turnout"`
+}
+
+type takeoverStatusResp struct {
+	Enabled         bool   `json:"enabled"`
+	Generation      string `json:"generation"`
+	Units           int    `json:"units"`
+	ActiveUnits     int    `json:"active_units"`
+	RecoveringUnits int    `json:"recovering_units"`
+}
+
 type nodesResp struct {
 	Nodes []struct {
 		Name       string  `json:"name"`
@@ -379,6 +412,34 @@ func (s *sampler) sample(ctx context.Context, now time.Time, window time.Duratio
 	var ls linestat.Snapshot
 	if _, _, err := s.apiJSON(ctx, "/api/takeover/lines", &ls); err == nil && ls.Forwarder != "" {
 		sample.Lines = sumLines(&ls)
+	}
+
+	// 3c. Deployment identity and the takeover verdict.
+	var ar activeResp
+	var tkr takeoverStatusResp
+	dep := &DeployPart{}
+	gotDeploy := false
+	if _, _, err := s.apiJSON(ctx, "/api/proxies/active", &ar); err != nil {
+		addErr("proxies/active: %v", err)
+	} else {
+		dep.GatewayVersion = ar.Turnout.GatewayVersion
+		dep.EngineVersion = ar.Turnout.EngineVersion
+		dep.Subscriptions = ar.Turnout.SubscriptionsCount
+		dep.NodesParsed = ar.Turnout.NodesParsed
+		gotDeploy = true
+	}
+	if _, _, err := s.apiJSON(ctx, "/api/takeover/status", &tkr); err != nil {
+		addErr("takeover/status: %v", err)
+	} else {
+		dep.Takeover = tkr.Enabled
+		dep.Generation = tkr.Generation
+		dep.Units = tkr.Units
+		dep.ActiveUnits = tkr.ActiveUnits
+		dep.RecoveringUnits = tkr.RecoveringUnits
+		gotDeploy = true
+	}
+	if gotDeploy {
+		sample.Deploy = dep
 	}
 
 	// 4. In-pool node health.
