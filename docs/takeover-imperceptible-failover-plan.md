@@ -2,7 +2,7 @@
 
 对应设计：[takeover-imperceptible-failover-design.md](takeover-imperceptible-failover-design.md)。运行和上线：[forwarder.md](forwarder.md)。基线是已上线版本 `37990b0`，开发分支 `feat/imperceptible-failover`。
 
-状态：各阶段代码已完成，全部在功能分支的工作区里，没有提交、合并、部署。下面每个阶段的“结果”是隔离实验的实测，不是生产结果。
+状态：各阶段代码已完成，已合并到 main 并部署到生产；当前生产启用 `takeover.hedge.mode: hedge`。下面每个阶段的“结果”是隔离实验的实测，不是生产结果。
 
 每个阶段的完成标准都是有无对照的实测。对照没有差别的能力不保留：开发过程中因此删掉了两项（对冲预算、救援候选降级），原因写在对应阶段里。
 

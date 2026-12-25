@@ -322,18 +322,6 @@ type Scorer struct {
 	yamlBaseline    []string
 	emergencyEvents []EmergencyEvent
 
-	// transitions is the audit log of pool composition changes (auto K-
-	// gating swaps, manual emergency events, operator API actions). Capped
-	// at transitionLogMax; persisted in state file v3. Surfaced via
-	// /api/pool/transitions; consumed by /api/pool/rollback.
-	transitions []PoolTransition
-
-	// rollbackQuarantine is node → until-time. K-gating auto mode refuses
-	// to re-add a quarantined node before until passes — keeps a rollback
-	// from being immediately undone by the next scoring round. Cleaned up
-	// lazily on read (inQuarantine deletes expired entries).
-	rollbackQuarantine map[string]time.Time
-
 	// ewma is the per-node smoothed health signal — short window (4h)
 	// drives evict, long window (24h) drives promote. Persisted in the
 	// state file v4 schema; nil-safe (lazy-initialized in updateNodeEWMA).
@@ -359,13 +347,6 @@ type Scorer struct {
 	// SetEventHook from main.go after construction so the scorer package
 	// stays free of notify imports.
 	eventHook func(EmergencyEvent)
-
-	// transitionHook fires on every pool composition change recorded
-	// via recordTransitionLocked (auto K-gating swaps, manual emergency
-	// transitions, operator rollbacks). main.go wires this to the same
-	// notify subsystem with a different formatter, so pool drifts
-	// surface in Lark — without this, K-gating swaps were silent.
-	transitionHook func(PoolTransition)
 }
 
 // connInfo is the last-observed state of one live connection.
@@ -443,28 +424,27 @@ func New(
 	// at. Short timeout — a probe that hangs is itself a failure signal.
 	probeProxy, _ := url.Parse("http://127.0.0.1:11081")
 	return &Scorer{
-		cfg:                cfg,
-		pools:              append([]config.PoolConfig(nil), pools...),
-		nodePattern:        nodePattern,
-		apiAddr:            apiAddr,
-		apiSecret:          apiSecret,
-		probeURL:           probeURL,
-		renderer:           r,
-		subscribe:          allOutbounds,
-		state:              map[string]*nodeState{},
-		poolSet:            map[string]bool{},
-		poolMembers:        map[string][]string{},
-		probeResults:       map[string]map[string]ProbeResult{},
-		probeLast:          map[string]map[string]time.Time{},
-		probeOKHistory:     map[string]map[string][]bool{},
-		connPrev:           map[string]connBytes{},
-		connSeen:           map[string]connInfo{},
-		closeEvents:        map[string][]closeEvent{},
-		activeConns:        map[string]int{},
-		rollbackQuarantine: map[string]time.Time{},
-		ewma:               map[string]*nodeEWMA{},
-		httpc:              &http.Client{Timeout: 5 * time.Second},
-		reloadHTTPc:        &http.Client{Timeout: 30 * time.Second},
+		cfg:            cfg,
+		pools:          append([]config.PoolConfig(nil), pools...),
+		nodePattern:    nodePattern,
+		apiAddr:        apiAddr,
+		apiSecret:      apiSecret,
+		probeURL:       probeURL,
+		renderer:       r,
+		subscribe:      allOutbounds,
+		state:          map[string]*nodeState{},
+		poolSet:        map[string]bool{},
+		poolMembers:    map[string][]string{},
+		probeResults:   map[string]map[string]ProbeResult{},
+		probeLast:      map[string]map[string]time.Time{},
+		probeOKHistory: map[string]map[string][]bool{},
+		connPrev:       map[string]connBytes{},
+		connSeen:       map[string]connInfo{},
+		closeEvents:    map[string][]closeEvent{},
+		activeConns:    map[string]int{},
+		ewma:           map[string]*nodeEWMA{},
+		httpc:          &http.Client{Timeout: 5 * time.Second},
+		reloadHTTPc:    &http.Client{Timeout: 30 * time.Second},
 		probeHTTPc: &http.Client{
 			Timeout:   12 * time.Second,
 			Transport: &http.Transport{Proxy: http.ProxyURL(probeProxy)},
@@ -977,9 +957,6 @@ func (s *Scorer) score(ctx context.Context) bool {
 			preferredSet := make(map[string]bool, kTarget)
 			for i := 0; i < len(qualifiedNodes) && len(preferredSet) < kTarget; i++ {
 				name := qualifiedNodes[i].Name
-				if s.inQuarantine(name, now) {
-					continue
-				}
 				// Trial nodes (no 24h history) can't be promoted from
 				// outside the pool — they need to prove stability first.
 				// Already-in-pool trial nodes stay (rotating them out for
@@ -1107,11 +1084,8 @@ func (s *Scorer) score(ctx context.Context) bool {
 					// member (fail_rate >= 0.9, or otherwise failing the
 					// liveness gate) must still leave immediately — that is
 					// the one eviction path that must never be damped.
-					// Quarantined members are excluded for the same reason:
-					// quarantine means "recently rolled back, do not carry
-					// traffic", and the top-K loop above already skips them.
 					for name := range s.poolSet {
-						if !evicted[name] && qualifiedSet[name] && !s.inQuarantine(name, now) {
+						if !evicted[name] && qualifiedSet[name] {
 							preferredSet[name] = true
 						}
 					}
@@ -1161,8 +1135,8 @@ func (s *Scorer) score(ctx context.Context) bool {
 			//      eviction above is undone on the very next lines — the
 			//      node is not in newPoolSet, so it looks like a free slot.
 			//
-			//   2. A composite ceiling. This pass ignores inTrial and
-			//      inQuarantine by design (a slot must be filled), but it
+			//   2. A composite ceiling. This pass ignores inTrial by design
+			//      (a slot must be filled), but it
 			//      also ignored quality entirely, and `Qualified` is a
 			//      liveness gate rather than a quality one: it deliberately
 			//      does not test RTT/jitter (see scoreNode — thresholds at
@@ -1425,8 +1399,8 @@ func (s *Scorer) score(ctx context.Context) bool {
 		s.pendingNamedRounds = 0
 	}
 
-	// poolChanged keeps its prior meaning for the audit log / last-update
-	// timestamp: a change that is actually applied this round.
+	// poolChanged keeps its prior meaning for last-update timestamp:
+	// a change that is actually applied this round.
 	poolChanged := routingChanged || (namedChanged && !namedDeferred)
 
 	lastPoolUpdate := s.snap.LastPoolUpdate
@@ -1498,46 +1472,6 @@ func (s *Scorer) score(ctx context.Context) bool {
 		},
 	}
 	if !poolChangePending {
-		// Capture pre-mutation state for transition log + diff against
-		// newPoolSet. Audit log entry only when pool actually changed
-		// (poolChanged includes named-pool member shifts that may not
-		// affect default-pool composition — record both kinds).
-		if poolChanged && s.cfg.PoolMode != "manual" {
-			before := setToSortedSlice(s.poolSet)
-			after := setToSortedSlice(newPoolSet)
-			added, removed := diffPools(before, after)
-			if len(added) > 0 || len(removed) > 0 {
-				// Distinguish bootstrap (poolSet empty after a restart
-				// — first scoring round always "adds" everyone) from a
-				// real K-gating drift. Bootstrap is recorded for audit
-				// transparency but main.go's notify formatter skips it
-				// to avoid Lark spam on every redeploy.
-				txType := "auto_swap"
-				// Name the mechanism that ACTUALLY produced this change.
-				// Hardcoding the K-gating string sent an operator (and me,
-				// 2026-09-09) chasing composite-score swaps in a deployment
-				// where sizing_mode=eligibility has no K, no ranking cut and
-				// no swap threshold — every prod transition was mislabeled.
-				reason := "K-gating composite-score swap"
-				if s.cfg.SizingMode == "eligibility" {
-					reason = "eligibility-set membership change"
-				}
-				if len(before) == 0 {
-					txType = "bootstrap"
-					reason = "first scoring round after restart — initial pool fill"
-				}
-				s.recordTransitionLocked(PoolTransition{
-					At:         now,
-					Type:       txType,
-					Added:      added,
-					Removed:    removed,
-					PoolBefore: before,
-					PoolAfter:  after,
-					Reason:     reason,
-					Source:     "scorer",
-				})
-			}
-		}
 		s.poolSet = newPoolSet
 		// A deferred named-pool change keeps the applied membership so the
 		// next round's sticky selection compares against what mihomo
@@ -1717,7 +1651,7 @@ func (s *Scorer) eligibilityPoolLocked(nodes []NodeHealth, newPoolSet map[string
 			}
 			continue
 		}
-		if s.inQuarantine(name, now) || s.deadEvicted(name) {
+		if s.deadEvicted(name) {
 			continue // refused for a reason other than quality; logged elsewhere
 		}
 		why := s.admissionRefusal(nodes[i])
@@ -1751,7 +1685,7 @@ func (s *Scorer) eligibilityPoolLocked(nodes []NodeHealth, newPoolSet map[string
 
 // computeEligibleSetLocked is the PURE, side-effect-free membership function
 // shared by the live eligibility path and the shadow-mode logger. It reads
-// node health + s.poolSet/inQuarantine/deadEvicted/nodeLongEWMA and returns
+// node health + s.poolSet/deadEvicted/nodeLongEWMA and returns
 // the set of nodes that should carry traffic; it mutates NOTHING (no
 // newPoolSet, no nodes[].InPool, no st counters). Keeping it pure is what lets
 // shadow mode run it in parallel with the live legacy decision without
@@ -1875,7 +1809,6 @@ func (s *Scorer) computeEligibleSetLocked(nodes []NodeHealth, minPool int, now t
 		// K-gated path, where it guards RANKING competition that does not
 		// exist here. See docs/design-admission-quality-gate.md.
 		if !nodes[i].Qualified ||
-			s.inQuarantine(name, now) ||
 			s.deadEvicted(name) {
 			continue
 		}
@@ -1977,17 +1910,11 @@ func (s *Scorer) computeEligibleSetLocked(nodes []NodeHealth, minPool int, now t
 				name := nodes[i].Name
 				// Availability floor: bypass TRIAL here (on cold start every
 				// node is in-trial with no history, so respecting trial would
-				// starve the pool for 24h) — but NEVER bypass QUARANTINE. A
-				// node under rollback quarantine is an explicit operator "this
-				// is bad" signal; a below-floor degraded pool is strictly
-				// better than routing to a banned node. (Unlike the legacy
-				// MinPool net, which was reached only with ProbeCount>0 nodes
-				// and via a separate bootstrap path, this last-resort admits
-				// ProbeCount==0 benefit-of-doubt nodes, so a freshly-restarted
-				// quarantined node WOULD slip in without this guard — a
-				// capability neither legacy nor pre-fix prod had.)
-				if nodes[i].Qualified && !eligible[name] &&
-					!s.inQuarantine(name, now) {
+				// starve the pool for 24h). (Unlike the legacy MinPool net,
+				// which was reached only with ProbeCount>0 nodes and via a
+				// separate bootstrap path, this last-resort admits
+				// ProbeCount==0 benefit-of-doubt nodes.)
+				if nodes[i].Qualified && !eligible[name] {
 					cold = append(cold, name)
 				}
 			}
@@ -2168,7 +2095,7 @@ func (s *Scorer) computeBackups(nodes []NodeHealth, qualifiedNodes []*NodeHealth
 	if len(routing) > 0 {
 		var eligible []NodeHealth
 		for _, n := range qualifiedNodes {
-			if n.Alive && !s.inQuarantine(n.Name, time.Now()) {
+			if n.Alive {
 				eligible = append(eligible, *n)
 			}
 		}

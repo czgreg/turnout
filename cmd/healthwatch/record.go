@@ -23,7 +23,6 @@ type Sample struct {
 	Lines    *LinesPart     `json:"lines,omitempty"`
 	Deploy   *DeployPart    `json:"deploy,omitempty"`
 	Pool     *PoolPart      `json:"pool,omitempty"`
-	Churn    *ChurnPart     `json:"churn,omitempty"`
 	Reload   ReloadPart     `json:"reload"`
 	Nodes    []NodePart     `json:"nodes,omitempty"`
 	Terminal *TermPart      `json:"terminal,omitempty"`
@@ -128,15 +127,6 @@ type PoolPart struct {
 	SizingMode    string `json:"sizing_mode,omitempty"`
 	LastUpdate    string `json:"last_update,omitempty"`
 	LastRefresh   string `json:"last_refresh,omitempty"`
-}
-
-type ChurnPart struct {
-	Interval int      `json:"interval"` // transitions since the previous sample
-	Last5m   int      `json:"last_5m"`
-	Last24h  int      `json:"last_24h"`
-	LastAt   string   `json:"last_at,omitempty"`
-	Added    []string `json:"last_added,omitempty"`
-	Removed  []string `json:"last_removed,omitempty"`
 }
 
 type ReloadPart struct {
@@ -313,15 +303,6 @@ type nodesResp struct {
 	} `json:"nodes"`
 }
 
-type transitionsResp struct {
-	Transitions []struct {
-		At      string   `json:"at"`
-		Type    string   `json:"type"`
-		Added   []string `json:"added"`
-		Removed []string `json:"removed"`
-	} `json:"transitions"`
-}
-
 // nodeHealthLite is the subset of NodeHealth the record keeps for the probe
 // terminal's primary/secondary.
 type nodeHealthLite struct {
@@ -464,38 +445,7 @@ func (s *sampler) sample(ctx context.Context, now time.Time, window time.Duratio
 		sort.Slice(sample.Nodes, func(i, j int) bool { return sample.Nodes[i].Name < sample.Nodes[j].Name })
 	}
 
-	// 5. Churn: transitions recorded in this interval + rolling windows.
-	var tr transitionsResp
-	if _, _, err := s.apiJSON(ctx, "/api/pool/transitions?limit=200", &tr); err != nil {
-		addErr("transitions: %v", err)
-	} else {
-		ch := &ChurnPart{}
-		nowUTC := now.UTC()
-		for _, t := range tr.Transitions {
-			at, perr := time.Parse(time.RFC3339Nano, t.At)
-			if perr != nil {
-				continue
-			}
-			age := nowUTC.Sub(at)
-			if window > 0 && age <= window {
-				ch.Interval++
-			}
-			if age <= 5*time.Minute {
-				ch.Last5m++
-			}
-			if age <= 24*time.Hour {
-				ch.Last24h++
-			}
-			if ch.LastAt == "" || t.At > ch.LastAt {
-				ch.LastAt = t.At
-				ch.Added = t.Added
-				ch.Removed = t.Removed
-			}
-		}
-		sample.Churn = ch
-	}
-
-	// 6. Terminal assignment (optional probe IP).
+	// 5. Terminal assignment (optional probe IP).
 	group := ""
 	if s.probeIP != "" {
 		var term terminalResp
@@ -534,7 +484,7 @@ func (s *sampler) sample(ctx context.Context, now time.Time, window time.Duratio
 		}
 	}
 
-	// 7. Rendered config: the per-unit fallback regression (1027 groups) and
+	// 6. Rendered config: the per-unit fallback regression (1027 groups) and
 	// reload timing are visible here.
 	if s.confPath != "" {
 		mt, size, fallbacks, perterm, err := scanConfig(s.confPath)
@@ -550,7 +500,7 @@ func (s *sampler) sample(ctx context.Context, now time.Time, window time.Duratio
 		}
 	}
 
-	// 8. Journal deltas.
+	// 7. Journal deltas.
 	gwSince := now.Add(-window)
 	gwText, err := scanJournal(ctx, "turnout-gateway", gwSince)
 	if err != nil {
@@ -584,7 +534,7 @@ func (s *sampler) sample(ctx context.Context, now time.Time, window time.Duratio
 			countLogSignals(gwText, "SERVFAIL")
 	}
 
-	// 9. DNS through the gateway's own resolver, rotating the domain.
+	// 8. DNS through the gateway's own resolver, rotating the domain.
 	if domain := s.nextDomain(); domain != "" {
 		ms, cached, err := lookupThroughResolver(s.dnsAddr, domain, 6*time.Second)
 		d := &DNSPart{Domain: domain, Ms: ms, Cached: cached, OK: err == nil}
@@ -594,10 +544,10 @@ func (s *sampler) sample(ctx context.Context, now time.Time, window time.Duratio
 		sample.DNS = d
 	}
 
-	// 10. Direct DNS reachability (the 2026-10-24 failure mode).
+	// 9. Direct DNS reachability (the 2026-10-24 failure mode).
 	sample.Direct = probeDirectDNS()
 
-	// 11. End-to-end proxy delay through the probe terminal's pair group.
+	// 10. End-to-end proxy delay through the probe terminal's pair group.
 	// Only when the assignment is known: default-pool is a candidate-wide
 	// load-balancer, NOT the path an in-subnet terminal takes, and during
 	// startup its hash pick produced false "proxy failed" samples.
@@ -610,7 +560,7 @@ func (s *sampler) sample(ctx context.Context, now time.Time, window time.Duratio
 		sample.Proxy = p
 	}
 
-	// 12. Resources.
+	// 11. Resources.
 	sample.Res = readResources()
 
 	return sample

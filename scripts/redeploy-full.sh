@@ -15,6 +15,7 @@
 # Env:
 #   REMOTE_USER       SSH user (REQUIRED — no default)
 #   GOARCH            target arch (default amd64)
+#   ENGINE            official | embedded (default embedded; passed to stage.sh)
 #
 # The pulled yaml carries every subscription URL with its credentials. It
 # lands in three places on this machine (the pull, build/turnout-stage/, and

@@ -22,7 +22,6 @@ type Record struct {
 	Lines    *LinesPart     `json:"lines"`
 	Deploy   *DeployPart    `json:"deploy"`
 	Pool     *PoolPart      `json:"pool"`
-	Churn    *ChurnPart     `json:"churn"`
 	Reload   ReloadPart     `json:"reload"`
 	DNS      *DNSPart       `json:"dns"`
 	Direct   map[string]int `json:"direct_dns"`
@@ -84,10 +83,6 @@ type PoolPart struct {
 	Total         int  `json:"total"`
 	NodeCount     int  `json:"node_count"`
 	SupplyLimited bool `json:"supply_limited"`
-}
-
-type ChurnPart struct {
-	Interval int `json:"interval"`
 }
 
 type ReloadPart struct {

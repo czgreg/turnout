@@ -66,6 +66,30 @@ func setToSortedSlice(set map[string]bool) []string {
 	return out
 }
 
+// diffPools computes the symmetric difference: added = b\a, removed = a\b.
+// Both inputs assumed sorted by caller for reproducibility.
+func diffPools(a, b []string) (added, removed []string) {
+	inA := make(map[string]bool, len(a))
+	inB := make(map[string]bool, len(b))
+	for _, x := range a {
+		inA[x] = true
+	}
+	for _, x := range b {
+		inB[x] = true
+	}
+	for _, x := range b {
+		if !inA[x] {
+			added = append(added, x)
+		}
+	}
+	for _, x := range a {
+		if !inB[x] {
+			removed = append(removed, x)
+		}
+	}
+	return
+}
+
 // poolMembersEqual compares two pool-name → member-slice maps. Member
 // slices are compared order-insensitively via length + set membership.
 func poolMembersEqual(a, b map[string][]string) bool {

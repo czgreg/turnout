@@ -28,8 +28,6 @@ type summary struct {
 	reloadDurSum   int
 	reloadDurN     int
 
-	transitions int
-
 	// Change attribution, counted once per scoring round seen in a sample
 	// window. A round can set routing and probing together; named applied and
 	// named deferred are mutually exclusive for one round.
@@ -85,9 +83,6 @@ func (s *summary) add(rec Sample) {
 		}
 		s.reloadDurSum += d
 		s.reloadDurN++
-	}
-	if rec.Churn != nil {
-		s.transitions += rec.Churn.Interval
 	}
 	if rec.Reload.RoutingChanged {
 		s.routingChanges++
@@ -258,8 +253,6 @@ func printSummary(dir string, window time.Duration, w io.Writer) error {
 	if agg.reloadDurN > 0 {
 		fmt.Fprintf(w, "  reload time   avg %d ms, max %d ms\n", avgInt(agg.reloadDurSum, agg.reloadDurN), agg.reloadDurMax)
 	}
-	fmt.Fprintf(w, "  pool churn    %d transitions observed (%.1f/h)\n",
-		agg.transitions, float64(agg.transitions)/window.Hours())
 	fmt.Fprintf(w, "  change cause  routing %d | probing %d | named applied %d | named deferred %d (rounds observed)\n",
 		agg.routingChanges, agg.probingChanges, agg.namedApplied, agg.namedDeferred)
 	if agg.pairs > 0 || agg.aiPairs > 0 {

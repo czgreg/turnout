@@ -16,7 +16,6 @@ import {
   IconCloseCircleFill,
   IconThunderbolt,
   IconStorage,
-  IconSwap,
   IconLink,
   IconExclamationCircle,
 } from '@arco-design/web-react/icon';
@@ -173,7 +172,6 @@ export default function Overview({ snap, onNavigate }: { snap: Snapshot; onNavig
   const defaultPool = groups.find((p) => p.active) || groups[0];
   const eg = defaultPool?.egress;
   const poolCfg = new Map((snap.pools.data || []).map((p) => [p.name, p]));
-  const stab = st?.pool_stability_24h;
   const dead = health ? health.nodes.filter((n) => !n.alive).length : undefined;
 
   return (
@@ -209,17 +207,6 @@ export default function Overview({ snap, onNavigate }: { snap: Snapshot; onNavig
             value={st?.node_count ?? '—'}
             note={`${st?.subscriptions ?? 0} 个订阅 · 刷新于 ${ago(st?.last_refresh) || '—'}`}
             onClick={() => onNavigate('subs')}
-          />
-        </Col>
-        <Col xs={24} sm={12} xl={8} xxl={4}>
-          <StatCard
-            icon={<IconSwap />}
-            tone="orange"
-            title="24h 池变更"
-            value={stab?.swap_count ?? '—'}
-            suffix=" 次"
-            note={`回滚 ${stab?.rollback_count ?? 0} · 最近 ${ago(st?.pool_last_update) || '—'}`}
-            onClick={() => onNavigate('transitions')}
           />
         </Col>
         <Col xs={24} sm={12} xl={8} xxl={4}>
@@ -434,12 +421,6 @@ export default function Overview({ snap, onNavigate }: { snap: Snapshot; onNavig
                     ]}
                   />
                 </div>
-                {stab && (
-                  <div className="stab">
-                    24h 内移入 <b>{stab.unique_nodes_in}</b> 个、移出 <b>{stab.unique_nodes_out}</b> 个节点，
-                    共 <b>{stab.swap_count}</b> 次变更。频繁变更说明打分在抖动。
-                  </div>
-                )}
               </>
             ) : (
               <Empty description="未启用 NodeScorer" />

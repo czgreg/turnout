@@ -107,7 +107,7 @@ test:  ## go vet + go test ./...
 	go test ./...
 
 .PHONY: stage
-stage:  ## 打全量部署 tarball (build/turnout-stage.tgz)
+stage:  ## 打全量部署 tarball (build/turnout-stage.tgz，默认 embedded 转发程序)
 	./scripts/stage.sh
 
 # ---------------------------------------------------------------------------
@@ -131,7 +131,7 @@ deploy-yaml: check-node  ## 仅推 gateway.yaml + 重启  NODE=ops@<host> GATEWA
 	  sleep 1 && sudo journalctl -u turnout-gateway -n 5 --no-pager'
 
 .PHONY: redeploy
-redeploy: check-node  ## ★ 安全全量重装：先拉节点 yaml，再 stage+install+verify  NODE=ops@<host>
+redeploy: check-node  ## ★ 安全全量重装：先拉节点 yaml，再 stage+install+verify  NODE=ops@<host> [ENGINE=embedded|official]
 	./scripts/redeploy-full.sh $(NODE_HOST)
 
 .PHONY: deploy-full-LOCAL-YAML

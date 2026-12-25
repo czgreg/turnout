@@ -156,20 +156,6 @@ function handler(): Connect.NextHandleFunction {
     if (path === '/api/pool/terminals') return send(res, 200, data.poolTerminals(pins));
     if (path === '/api/pool/terminals/active') return send(res, 200, data.activeTerminals(pins));
     if (path === '/api/nodes/health') return send(res, 200, data.nodesHealth());
-    if (path === '/api/pool/transitions') return send(res, 200, data.transitions());
-    if (path === '/api/pool/rollback' && method === 'POST') {
-      const body = await readBody(req);
-      await sleep(900); // 真实节点上会重渲染 + 热重载
-      const last = data.transitions().transitions.at(-1);
-      return send(res, 200, {
-        steps_requested: Math.max(1, Number(body.steps) || 1),
-        steps_applied: 1,
-        reverted_transition_types: last ? [last.type] : undefined,
-        new_pool: last?.pool_after || [],
-        quarantined: last?.added || [],
-        quarantine_until: new Date(Date.now() + 3600_000).toISOString(),
-      });
-    }
     if (path === '/api/pool/terminal') {
       const ip = url.searchParams.get('ip');
       if (!ip) return send(res, 400, { error: 'missing ?ip= query parameter' });

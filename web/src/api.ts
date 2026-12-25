@@ -41,7 +41,6 @@ import type {
   Subscription,
   TerminalAssignment,
   TerminalExitsView,
-  Transitions,
   WatchdogStatus,
   Whitelist,
   XBorderLogSettings,
@@ -178,22 +177,6 @@ export const getPools = () => request<Pools>('/api/pools');
 export const getNodesHealth = () => request<NodesHealth>('/api/nodes/health');
 export const getSubscriptions = () => request<Subscription[]>('/api/subscriptions');
 export const getRefreshInterval = () => request<RefreshInterval>('/api/subscribe/refresh-interval');
-export const getTransitions = (limit = 100) =>
-  request<Transitions>('/api/pool/transitions?limit=' + limit);
-/**
- * POST /api/pool/rollback —— 撤销最近 N 条池变更，并把被撤下的节点隔离一段
- * 时间（默认 1 小时），免得下一轮打分立刻把它们又选回来。只在 pool_mode=auto
- * 下可用；manual 模式下后端返回 400。
- */
-export const poolRollback = (steps = 1, quarantineSeconds = 3600) =>
-  request<{
-    steps_requested: number;
-    steps_applied: number;
-    reverted_transition_types?: string[];
-    new_pool: string[];
-    quarantined?: string[];
-    quarantine_until?: string;
-  }>('/api/pool/rollback', { method: 'POST', ...json({ steps, quarantine_seconds: quarantineSeconds }) });
 
 export const getTerminal = (ip: string) =>
   request<TerminalAssignment>('/api/pool/terminal?ip=' + encodeURIComponent(ip));

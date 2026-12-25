@@ -93,30 +93,3 @@ func TestInTrial(t *testing.T) {
 		t.Error("25h after first-seen should NOT be in trial")
 	}
 }
-
-// TestPoolStability: counts non-rollback transitions in 24h window.
-func TestPoolStability(t *testing.T) {
-	s := newTestScorer(emergencyCfg(nil, nil))
-	s.cfg.PoolMode = "auto"
-	now := time.Now()
-	s.transitions = []PoolTransition{
-		{At: now.Add(-30 * time.Hour), Type: "auto_swap", Added: []string{"a"}, Removed: []string{"b"}}, // outside window
-		{At: now.Add(-12 * time.Hour), Type: "auto_swap", Added: []string{"c"}, Removed: []string{"d"}},
-		{At: now.Add(-6 * time.Hour), Type: "rollback", Added: []string{"d"}, Removed: []string{"c"}},
-		{At: now.Add(-1 * time.Hour), Type: "auto_swap", Added: []string{"e"}, Removed: []string{"f"}},
-	}
-	st := s.GetStability()
-	if st.WindowHours != 24 {
-		t.Errorf("window=%d, want 24", st.WindowHours)
-	}
-	if st.SwapCount != 2 {
-		t.Errorf("SwapCount=%d, want 2 (one was rollback, one was outside window)", st.SwapCount)
-	}
-	if st.RollbackCount != 1 {
-		t.Errorf("RollbackCount=%d, want 1", st.RollbackCount)
-	}
-	wantIn := map[string]bool{"c": true, "d": true, "e": true} // 3 unique nodes added across all transitions in window
-	if st.UniqueNodesIn != len(wantIn) {
-		t.Errorf("UniqueNodesIn=%d, want %d", st.UniqueNodesIn, len(wantIn))
-	}
-}

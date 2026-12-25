@@ -9,7 +9,6 @@ import type {
   RuleSets,
   Status,
   Subscription,
-  Transitions,
   WatchdogStatus,
   Whitelist,
 } from './types';
@@ -39,7 +38,6 @@ export interface Snapshot {
    */
   wl: Slot<Whitelist>;
   ruleSets: Slot<RuleSets>;
-  trans: Slot<Transitions>;
   /** Diverted office segment. The network page edits client_subnet from here. */
   network: Slot<NodeNetwork>;
   /** Watchdog knobs — liveness address + failover/notify switches. */
@@ -62,7 +60,6 @@ export const emptySnapshot: Snapshot = {
   interval: {},
   wl: {},
   ruleSets: {},
-  trans: {},
   network: {},
   signal: {},
 };

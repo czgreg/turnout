@@ -18,20 +18,20 @@ type persistedState struct {
 	HardFailStart time.Time `json:"hard_fail_start,omitempty"`
 }
 
-// stateFileV3 is the on-disk format v3 — adds the pool-transitions audit
-// log + rollback quarantine map on top of v2's emergency state. v2 files
-// auto-upgrade in place on the next save. The EWMA map is included as
-// an optional field — older v3 files without it just start with empty
-// EWMAs, which behaves like "no signal yet" until probes accumulate.
+// stateFileV3 is the on-disk format v3 — wraps v2's per-node + emergency
+// state and adds the EWMA map and default-pool membership. v2 files
+// auto-upgrade in place on the next save. Older files that still contain
+// retired fields (e.g. transitions / rollback_quarantine) ignore them on
+// load and drop them on the next save. The EWMA map is optional — older
+// files without it just start with empty EWMAs, which behaves like "no
+// signal yet" until probes accumulate.
 type stateFileV3 struct {
-	Version            int                       `json:"version"`
-	Nodes              map[string]persistedState `json:"nodes"`
-	EffectivePool      []string                  `json:"effective_pool,omitempty"`
-	YamlBaseline       []string                  `json:"yaml_baseline,omitempty"`
-	EmergencyEvents    []EmergencyEvent          `json:"emergency_events,omitempty"`
-	Transitions        []PoolTransition          `json:"transitions,omitempty"`
-	RollbackQuarantine map[string]time.Time      `json:"rollback_quarantine,omitempty"`
-	EWMA               map[string]*nodeEWMA      `json:"ewma,omitempty"`
+	Version         int                       `json:"version"`
+	Nodes           map[string]persistedState `json:"nodes"`
+	EffectivePool   []string                  `json:"effective_pool,omitempty"`
+	YamlBaseline    []string                  `json:"yaml_baseline,omitempty"`
+	EmergencyEvents []EmergencyEvent          `json:"emergency_events,omitempty"`
+	EWMA            map[string]*nodeEWMA      `json:"ewma,omitempty"`
 	// PoolSet is the current default-pool membership. Persisted so the anti-flap
 	// hysteresis state survives a restart: without it, loadState leaves
 	// s.poolSet empty and the next round runs the bootstrap path
@@ -65,9 +65,8 @@ func (s *Scorer) stateFile() string {
 // ignored — scorer starts fresh.
 //
 // On-disk format auto-detects v1 / v2 / v3. v1 is a bare per-node map;
-// v2 added the stateFileV2 envelope with emergency state; v3 added the
-// transitions audit log + rollback quarantine. Older files upgrade in
-// place on the next save.
+// v2 added the stateFileV2 envelope with emergency state; v3 adds EWMA +
+// pool membership. Older files upgrade in place on the next save.
 func (s *Scorer) loadState() {
 	data, err := os.ReadFile(s.stateFile())
 	if err != nil {
@@ -95,10 +94,6 @@ func (s *Scorer) loadState() {
 			s.effectivePool = append([]string(nil), v3.EffectivePool...)
 			s.yamlBaseline = append([]string(nil), v3.YamlBaseline...)
 			s.emergencyEvents = append([]EmergencyEvent(nil), v3.EmergencyEvents...)
-			s.transitions = append([]PoolTransition(nil), v3.Transitions...)
-			if v3.RollbackQuarantine != nil {
-				s.rollbackQuarantine = copyQuarantine(v3.RollbackQuarantine)
-			}
 			if v3.EWMA != nil {
 				s.ewma = copyEWMA(v3.EWMA)
 			}
@@ -119,8 +114,6 @@ func (s *Scorer) loadState() {
 				"nodes", len(v3.Nodes),
 				"effective_pool", len(s.effectivePool),
 				"events", len(s.emergencyEvents),
-				"transitions", len(s.transitions),
-				"quarantined", len(s.rollbackQuarantine),
 				"pool_set", len(s.poolSet))
 			return
 		}
@@ -166,19 +159,8 @@ func (s *Scorer) loadState() {
 		"nodes", len(raw))
 }
 
-// copyQuarantine deep-copies a node→until map (used for both load and
-// save sides; mutating the persisted snapshot must never leak into
-// runtime state).
-func copyQuarantine(in map[string]time.Time) map[string]time.Time {
-	out := make(map[string]time.Time, len(in))
-	for k, v := range in {
-		out[k] = v
-	}
-	return out
-}
-
-// copyEWMA deep-copies the per-node EWMA map. Same rationale as
-// copyQuarantine: persisted snapshot is decoupled from runtime state.
+// copyEWMA deep-copies the per-node EWMA map so the persisted snapshot is
+// decoupled from runtime state.
 //
 // It also SCRUBS poisoned points: a window whose smoothed value is at or
 // near the no-measurement sentinel (1e9 decaying at the 24h half-life) is
@@ -259,15 +241,13 @@ func (s *Scorer) saveStateLocked() {
 	sort.Strings(poolSet) // stable on-disk order for clean diffs
 
 	v3 := stateFileV3{
-		Version:            3,
-		Nodes:              nodes,
-		EffectivePool:      append([]string(nil), s.effectivePool...),
-		YamlBaseline:       append([]string(nil), s.yamlBaseline...),
-		EmergencyEvents:    append([]EmergencyEvent(nil), s.emergencyEvents...),
-		Transitions:        append([]PoolTransition(nil), s.transitions...),
-		RollbackQuarantine: copyQuarantine(s.rollbackQuarantine),
-		EWMA:               copyEWMA(s.ewma),
-		PoolSet:            poolSet,
+		Version:         3,
+		Nodes:           nodes,
+		EffectivePool:   append([]string(nil), s.effectivePool...),
+		YamlBaseline:    append([]string(nil), s.yamlBaseline...),
+		EmergencyEvents: append([]EmergencyEvent(nil), s.emergencyEvents...),
+		EWMA:            copyEWMA(s.ewma),
+		PoolSet:         poolSet,
 	}
 
 	data, err := json.MarshalIndent(v3, "", "  ")
