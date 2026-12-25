@@ -2,6 +2,8 @@
 
 状态：已实现（`internal/xborder`），传输定为 Syslog TCP；未部署，待填日志服务器地址（2026-11-25）。
 字段可得性均在线上节点只读实测（mihomo 1.19.26）。示例数据均为虚构。
+本地留存（2026-12-25 起）：采集器无论是否配置 syslog 都在本机按天写一份 JSONL，默认保留 7 天，
+控制台「线路观测」页（`GET /api/observability/user`）从这份本地记录聚合。
 
 ## 1. 记录范围
 
@@ -81,6 +83,7 @@ xborder_log:
   app_name: turnout-xborder
   poll_interval: 1s
   queue_size: 10000
+  retain_days: 7      # 本地留存天数，1–90，默认 7；关闭转发也生效
 ```
 
 启用时校验：缺 address、`data_plane.log_level` 高于 info（短连接与拨号失败只在 info 日志里）
@@ -90,6 +93,25 @@ xborder_log:
 手改 yaml 则需重启 turnout-gateway。
 
 量级：约 700 条/小时，每条约 0.9 KB（按试跑中的一条样本估），约 15 MB/天。
+
+### 5.1 本地留存（2026-12-25）
+
+不管 `xborder_log.enabled` 是不是 true，采集器都先把每条记录追加到本机：
+
+```
+/var/lib/turnout/xborder/xborder-YYYY-MM-DD.jsonl   # 一行一条 turnout.xborder.v1 JSON
+```
+
+- 目录固定（`xborder.DefaultLocalDir`），按网关本机时区的自然日切文件；进程启动与跨天时
+  清理早于「今天 − (retain_days − 1)」的日文件。
+- 保留天数由 `xborder_log.retain_days` 决定，默认 7（今天 + 前 6 天），可选 1–90；
+  关闭 syslog 转发时也生效（PUT `/api/xborder-log` 传 `retain_days` 只改这一个值）。
+- 写本地不经过发送队列：syslog 断开、队列满都不影响本地文件；写失败只记在
+  `status.local.last_error`，不阻塞转发。
+- `GET /api/xborder-log` 的 `status.local` 给出 `{dir, retain_days, written, last_error}`；
+  `written` 是本次进程启动以来写入的条数。`status.running` 仍然只表示 syslog 转发。
+- 约 15 MB/天，7 天约 105 MB。
+
 
 ## 6. 示例（虚构）
 

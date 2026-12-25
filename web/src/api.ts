@@ -31,6 +31,7 @@ import type {
   NodeSignal,
   NodesHealth,
   NotificationEntry,
+  ObsUserView,
   NotificationsStatus,
   Pools,
   PoolsNodesView,
@@ -302,6 +303,9 @@ export const getNotificationLog = (limit = 50) =>
  * connection may not be up yet; poll GET to see it come up).
  */
 export const getXBorderLog = () => request<XBorderLogView>('/api/xborder-log');
+/** 线路观测：某终端在 1h / 24h 窗口内的 用户 → 线路 → 目标 路径与归因。 */
+export const getObservabilityUser = (ip: string, window: '1h' | '24h') =>
+  request<ObsUserView>('/api/observability/user?ip=' + encodeURIComponent(ip) + '&window=' + window);
 export const putXBorderLog = (patch: Partial<XBorderLogSettings>) =>
   request<XBorderLogView>('/api/xborder-log', { method: 'PUT', ...json(patch) });
 

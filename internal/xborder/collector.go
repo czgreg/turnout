@@ -20,11 +20,15 @@ import (
 // receives finished records on the collector goroutine (it must not block
 // for long — the syslog sender's Enqueue never does).
 type Options struct {
-	APIAddr      string
-	Secret       string
-	Hostname     string
-	UnitPool     func(string) string
-	Pools        []string // configured named pool names (excluding default-pool)
+	APIAddr  string
+	Secret   string
+	Hostname string
+	UnitPool func(string) string
+	Pools    []string // configured named pool names (excluding default-pool)
+	// LocalDir is the directory for the always-on local JSONL copy of
+	// records. Used by Manager; the Collector ignores it. Empty disables
+	// local recording (tests only).
+	LocalDir     string
 	PollInterval time.Duration
 	Emit         func(Record)
 	// Seq numbers records. Shared by successive collectors in one process

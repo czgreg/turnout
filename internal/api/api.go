@@ -63,6 +63,10 @@ type Deps struct {
 	// XBorder runs the cross-border access log. Nil only in tests that do
 	// not exercise /api/xborder-log, which then answers 503.
 	XBorder *xborder.Manager
+	// XBorderDir is the directory of the always-on local xborder records
+	// that /api/observability/user reads. Empty falls back to XBorder's
+	// LocalDir (and to no data when that is also empty).
+	XBorderDir string
 }
 
 // Renderer is the interface internal/mihomo.Renderer satisfies. Kept as
@@ -267,6 +271,7 @@ func NewServer(deps Deps) *Server {
 	// inspection + ad-hoc test send.
 	mux.HandleFunc("GET /api/xborder-log", s.auth(s.handleXBorderLogGet))
 	mux.HandleFunc("PUT /api/xborder-log", s.auth(s.handleXBorderLogPut))
+	mux.HandleFunc("GET /api/observability/user", s.auth(s.handleObservabilityUser))
 
 	mux.HandleFunc("GET /api/notifications/status", s.auth(s.handleNotificationsStatus))
 	mux.HandleFunc("POST /api/notifications/lark", s.auth(s.handleNotificationsLark))

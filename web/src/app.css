@@ -246,3 +246,102 @@ code { padding: 1px 5px; border-radius: 4px; background: var(--color-fill-2); }
 }
 .wl-diff .mono { min-width: 120px; color: var(--color-text-3); }
 .wl-problems { margin: 0; padding-left: 18px; line-height: 1.7; }
+
+/* -------------------------------------------------------- observability */
+.obs-top { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin-bottom: 14px; }
+.obs-title { font-size: 18px; font-weight: 600; }
+.obs-sub { font-size: 12px; color: var(--color-text-3); margin-top: 2px; }
+.obs-controls { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.obs-user { width: 190px; }
+.obs-verdict {
+  display: flex; align-items: center; gap: 8px; padding: 9px 12px; border-radius: 8px;
+  background: var(--color-fill-1); font-size: 13px; margin-bottom: 4px;
+}
+.obs-verdict .dot { margin-right: 0; flex: none; }
+.obs-verdict.is-ok .dot { background: rgb(var(--green-6)); }
+.obs-verdict.is-bad .dot { background: rgb(var(--red-6)); }
+.obs-verdict.is-pending .dot { background: rgb(var(--orange-6)); }
+.obs-verdict.is-none .dot { background: var(--color-text-4); }
+.obs-svg { width: 100%; height: auto; display: block; margin-top: 4px; }
+.obs-svg .th { font-size: 13px; font-weight: 500; fill: var(--color-text-1); }
+.obs-svg .ts { font-size: 11.5px; fill: var(--color-text-2); }
+.obs-svg .obs-dim-text { fill: var(--color-text-3); }
+.obs-svg .obs-node { fill: var(--color-bg-2); stroke: var(--color-border-2); stroke-width: .6; }
+.obs-svg .obs-node.is-bad { fill: rgb(var(--red-1)); stroke: rgb(var(--red-3)); }
+.obs-svg .obs-node.is-pending { fill: rgb(var(--orange-1)); stroke: rgb(var(--orange-3)); }
+.obs-svg .obs-node.obs-node-none { stroke: var(--color-border-3); stroke-dasharray: 4 3; }
+.obs-svg .obs-dot.is-ok { fill: rgb(var(--green-6)); }
+.obs-svg .obs-dot.is-bad { fill: rgb(var(--red-6)); }
+.obs-svg .obs-dot.is-pending { fill: rgb(var(--orange-6)); }
+.obs-svg .obs-dot.is-none { fill: none; stroke: var(--color-text-3); stroke-width: 1; }
+.obs-svg .obs-st-text.is-ok { fill: rgb(var(--green-6)); }
+.obs-svg .obs-st-text.is-bad { fill: rgb(var(--red-6)); }
+.obs-svg .obs-st-text.is-pending { fill: rgb(var(--orange-6)); }
+.obs-svg .obs-st-text.is-none { fill: var(--color-text-3); }
+.obs-svg .obs-edge { fill: none; stroke-linecap: round; }
+.obs-svg .obs-edge.is-ok { stroke: rgb(var(--green-6)); }
+.obs-svg .obs-edge.is-bad { stroke: rgb(var(--red-6)); }
+.obs-svg .obs-edge.is-pending { stroke: rgb(var(--orange-6)); }
+.obs-svg .obs-edge.is-mute { stroke: var(--color-text-3); }
+.obs-svg .obs-edge-base { opacity: .16; }
+.obs-svg .obs-edge-flow { opacity: .55; }
+.obs-svg .obs-edge-solid { opacity: .85; }
+.obs-svg .obs-break-gap { fill: var(--color-bg-2); }
+.obs-svg .obs-break-line { stroke: rgb(var(--red-6)); stroke-width: 2.5; stroke-linecap: round; }
+.obs-svg .obs-break-label { fill: rgb(var(--red-6)); }
+@media (prefers-reduced-motion: no-preference) {
+  .obs-svg .obs-flow { stroke-dasharray: 3 11; animation: obs-dash 2s linear infinite; }
+  @keyframes obs-dash { to { stroke-dashoffset: -14; } }
+}
+.obs-fail-head {
+  display: flex; align-items: baseline; justify-content: space-between; gap: 12px;
+  margin: 10px 0 4px; padding-top: 12px; border-top: 1px solid var(--color-border-1);
+}
+.obs-fail-title { font-size: 14px; font-weight: 500; }
+.obs-table { width: 100%; table-layout: fixed; border-collapse: collapse; font-size: 13px; }
+.obs-table th { color: var(--color-text-3); font-size: 12px; font-weight: 400; text-align: left; padding: 6px 0; }
+.obs-table td {
+  padding: 7px 0; border-top: 1px solid var(--color-border-1);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.obs-table .t-time { width: 88px; color: var(--color-text-3); font-variant-numeric: tabular-nums; }
+.obs-table .t-line { width: 130px; }
+.obs-table .t-reason { width: 140px; }
+.obs-line-bad { color: rgb(var(--red-6)); }
+.obs-pill {
+  display: inline-block; font-size: 12px; padding: 2px 7px; border-radius: 6px;
+  background: var(--color-fill-2); color: var(--color-text-2);
+}
+.obs-pill.is-bad { background: rgb(var(--red-1)); color: rgb(var(--red-6)); }
+.obs-empty { padding: 24px 0; text-align: center; color: var(--color-text-3); font-size: 13px; }
+
+.ov-class + .ov-class { border-top: 1px solid var(--color-border-1); padding-top: 12px; margin-top: 12px; }
+.ov-class-head { display: flex; align-items: baseline; justify-content: space-between; margin-bottom: 8px; }
+.ov-class-name { font-size: 13px; color: var(--color-text-2); }
+.ov-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(176px, 1fr)); gap: 8px; }
+.ov-tile {
+  background: var(--color-bg-2); border: 1px solid var(--color-border-2);
+  border-radius: 8px; padding: 8px 10px; min-width: 0;
+}
+.ov-tile.is-bad { border-color: rgb(var(--red-3)); }
+.ov-tile.is-pending { border-color: rgb(var(--orange-3)); }
+.ov-tile.is-none { border-style: dashed; border-color: var(--color-border-3); }
+.ov-tile-head { display: flex; align-items: center; gap: 6px; }
+.ov-tile-name { font-size: 13px; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ov-tile-st { margin-left: auto; font-size: 12px; flex: none; }
+.ov-tile-st.is-ok { color: rgb(var(--green-6)); }
+.ov-tile-st.is-bad { color: rgb(var(--red-6)); }
+.ov-tile-st.is-pending { color: rgb(var(--orange-6)); }
+.ov-tile-st.is-none { color: var(--color-text-3); }
+.ov-dot { width: 7px; height: 7px; border-radius: 50%; flex: none; }
+.ov-dot.is-ok { background: rgb(var(--green-6)); }
+.ov-dot.is-bad { background: rgb(var(--red-6)); }
+.ov-dot.is-pending { background: rgb(var(--orange-6)); }
+.ov-dot.is-none { border: 1px solid var(--color-text-3); box-sizing: border-box; }
+.ov-tile-meta { font-size: 12px; color: var(--color-text-3); margin-top: 4px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ov-tile-probe { font-size: 12px; margin-top: 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ov-toggle {
+  display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--color-text-2);
+  background: none; border: none; padding: 6px 0 0; margin-right: 18px; cursor: pointer;
+}
+.ov-toggle:hover { color: rgb(var(--primary-6)); }

@@ -15,6 +15,10 @@ import type {
   NodeSignal,
   NodesHealth,
   NotificationEntry,
+  ObsFailure,
+  ObsLine,
+  ObsTarget,
+  ObsUserView,
   NotificationsStatus,
   PoolClassView,
   PoolNodeEntry,
@@ -538,9 +542,134 @@ export function xborderLog(): XBorderLogView {
       app_name: 'turnout-xborder',
       poll_interval_ms: 1000,
       queue_size: 10000,
+      retain_days: 7,
     },
-    status: { running: false, seq: 0, connected: false, sent: 0, dropped: 0, queued: 0, queue_size: 0 },
+    status: {
+      running: false,
+      seq: 0,
+      connected: false,
+      sent: 0,
+      dropped: 0,
+      queued: 0,
+      queue_size: 0,
+      local: { dir: '/var/lib/turnout/xborder', retain_days: 7, written: 1312 },
+    },
     data_plane_log_level: 'info',
+  };
+}
+
+/* ── 线路观测 (GET /api/observability/user) ─────────────────────────────
+ * 与后端聚合结果同形。192.168.1.43 演示「全部正常」，其余网段内地址演示
+ * 线路异常（失败集中在 US-C30-02 → chatgpt.com），网段外地址演示无数据。
+ */
+export function observabilityUser(ip: string, window: string): ObsUserView {
+  const now = new Date();
+  const mins = window === '24h' ? 24 * 60 : 60;
+  const from = new Date(now.getTime() - mins * MIN);
+  const label = window === '24h' ? '24 小时' : '1 小时';
+  const base: ObsUserView = {
+    ip,
+    window,
+    from: from.toISOString(),
+    to: now.toISOString(),
+    verdict: 'no_data',
+    summary: `近 ${label}没有该终端的跨境连接。`,
+    connections: 0,
+    failures: 0,
+    total_failures: 0,
+    rescued: 0,
+    lines: [],
+    targets: [],
+    failure_list: [],
+  };
+  if (!/^192\.168\./.test(ip)) return base;
+
+  const okLine: ObsLine = {
+    node: 'US-A12-01', pool: 'default-pool', role: 'primary', status: 'ok',
+    connections: 38, failures: 0, median_duration_ms: 320,
+  };
+  const idleLine: ObsLine = {
+    node: 'JP-T02', pool: 'ai-pool', role: 'primary', status: 'no_data',
+    connections: 0, failures: 0, median_duration_ms: 0,
+  };
+
+  if (ip.endsWith('.43')) {
+    return {
+      ...base,
+      verdict: 'ok',
+      summary: `近 ${label} 38 条连接全部正常。`,
+      connections: 38,
+      lines: [okLine, idleLine],
+      targets: [
+        { host: 'claude.ai', connections: 24, failures: 0, status: 'ok', lines: [{ node: 'US-A12-01', pool: 'default-pool', connections: 24, failures: 0, status: 'ok' }] },
+        { host: 'chatgpt.com', connections: 14, failures: 0, status: 'ok', lines: [{ node: 'US-A12-01', pool: 'default-pool', connections: 14, failures: 0, status: 'ok' }] },
+      ],
+      failure_list: [],
+    };
+  }
+
+  const edge = (node: string, conns: number, failures: number, status: ObsTarget['lines'][number]['status'], blame?: ObsTarget['lines'][number]['blame']) => ({
+    node, pool: 'default-pool', connections: conns, failures, status, ...(blame ? { blame } : {}),
+  });
+  const okEdge = (node: string, conns: number) => edge(node, conns, 0, 'ok');
+  const lines: ObsLine[] = [
+    { node: 'US-C30-02', pool: 'default-pool', role: 'primary', status: 'abnormal', connections: 42, failures: 7, median_duration_ms: 1800 },
+    { node: 'US-A12-01', pool: 'default-pool', role: 'secondary', status: 'ok', connections: 38, failures: 0, median_duration_ms: 320 },
+    idleLine,
+  ];
+  const targets: ObsTarget[] = [
+    {
+      host: 'chatgpt.com', connections: 17, failures: 7, status: 'abnormal',
+      lines: [edge('US-C30-02', 10, 7, 'abnormal', 'line'), edge('US-A12-01', 7, 0, 'ok')],
+    },
+    {
+      host: 'claude.ai', connections: 6, failures: 0, status: 'ok',
+      lines: [okEdge('US-C30-02', 3), okEdge('US-A12-01', 3)],
+    },
+    {
+      host: 'www.youtube.com', connections: 12, failures: 0, status: 'ok',
+      lines: [okEdge('US-C30-02', 5), okEdge('US-A12-01', 7)],
+    },
+    {
+      host: 'github.com', connections: 14, failures: 0, status: 'ok',
+      lines: [okEdge('US-C30-02', 4), okEdge('US-A12-01', 10)],
+    },
+    {
+      host: 'accounts.google.com', connections: 12, failures: 0, status: 'ok',
+      lines: [okEdge('US-C30-02', 6), okEdge('US-A12-01', 6)],
+    },
+    {
+      host: 'api.anthropic.com', connections: 10, failures: 0, status: 'ok',
+      lines: [okEdge('US-C30-02', 7), okEdge('US-A12-01', 3)],
+    },
+    {
+      host: 'x.com', connections: 9, failures: 0, status: 'ok',
+      lines: [okEdge('US-C30-02', 7), okEdge('US-A12-01', 2)],
+    },
+  ];
+  const fail = (mAgo: number, reason: string, dur?: number, err?: string): ObsFailure => ({
+    ts: new Date(now.getTime() - mAgo * MIN).toISOString(),
+    host: 'chatgpt.com', node: 'US-C30-02', pool: 'default-pool', reason,
+    ...(dur ? { duration_ms: dur } : {}),
+    ...(err ? { error: err } : {}),
+  });
+  return {
+    ...base,
+    verdict: 'line',
+    summary: `近 ${label} 7 次失败都走线路 US-C30-02；同样的目标走线路 US-A12-01 正常。`,
+    connections: 100,
+    failures: 7,
+    total_failures: 8,
+    rescued: 1,
+    lines,
+    targets,
+    failure_list: [
+      fail(4, 'dial_error', undefined, 'dial tcp 198.51.100.4:443: i/o timeout'),
+      fail(8, 'no_response', 10400),
+      fail(15, 'dial_error', undefined, 'dial tcp 198.51.100.4:443: i/o timeout'),
+      fail(19, 'zero_bytes', 120),
+      fail(26, 'dial_error', undefined, 'dial tcp 198.51.100.4:443: i/o timeout'),
+    ],
   };
 }
 

@@ -31,6 +31,7 @@ type XBorderLogSettings struct {
 	AppName        string `json:"app_name"`
 	PollIntervalMs int64  `json:"poll_interval_ms"`
 	QueueSize      int    `json:"queue_size"`
+	RetainDays     int    `json:"retain_days"`
 }
 
 // xborderMu serializes PUTs: validation reads the current block and the
@@ -45,6 +46,7 @@ func (s *Server) xborderView() XBorderLogView {
 			Enabled: x.Enabled, Address: x.Address, Framing: x.Framing,
 			Facility: x.Facility, AppName: x.AppName,
 			PollIntervalMs: x.PollInterval.Milliseconds(), QueueSize: x.QueueSize,
+			RetainDays: x.RetainDays,
 		},
 		DataPlaneLogLevel: s.deps.Cfg.DataPlane.LogLevel,
 	}
@@ -78,6 +80,7 @@ func (s *Server) handleXBorderLogPut(w http.ResponseWriter, r *http.Request) {
 		AppName        *string `json:"app_name"`
 		PollIntervalMs *int64  `json:"poll_interval_ms"`
 		QueueSize      *int    `json:"queue_size"`
+		RetainDays     *int    `json:"retain_days"`
 	}
 	dec := json.NewDecoder(r.Body)
 	dec.DisallowUnknownFields()
@@ -111,9 +114,10 @@ func (s *Server) handleXBorderLogPut(w http.ResponseWriter, r *http.Request) {
 	if dto.QueueSize != nil {
 		cand.QueueSize = *dto.QueueSize
 	}
-	if cand.Enabled {
-		cand = cand.WithDefaults()
+	if dto.RetainDays != nil {
+		cand.RetainDays = *dto.RetainDays
 	}
+	cand = cand.WithDefaults()
 	dp := s.deps.Cfg.DataPlane
 	if err := config.ValidateXBorderLog(cand, dp.LogLevel, dp.ClashAPI.ExternalController); err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)

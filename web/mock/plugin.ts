@@ -339,6 +339,14 @@ function handler(): Connect.NextHandleFunction {
       return send(res, 200, { entries: notifLog, limit: notifLog.length });
     }
 
+    if (path === '/api/observability/user') {
+      const ip = (url.searchParams.get('ip') || '').trim();
+      const win = url.searchParams.get('window') || '1h';
+      if (!/^\d{1,3}(\.\d{1,3}){3}$/.test(ip)) return send(res, 400, { error: 'ip must be an IP address' });
+      if (win !== '1h' && win !== '24h') return send(res, 400, { error: `unknown window ${JSON.stringify(win)} (want 1h or 24h)` });
+      return send(res, 200, data.observabilityUser(ip, win));
+    }
+
     if (path === '/api/xborder-log') {
       if (method === 'PUT') {
         const b = await readBody(req);
@@ -363,6 +371,7 @@ function handler(): Connect.NextHandleFunction {
               running: true,
               since: xbSince,
               seq: 1200 + sent,
+              local: { dir: '/var/lib/turnout/xborder', retain_days: xb.config.retain_days || 7, written: 1200 + sent },
               connected: ok,
               sent,
               dropped: 0,
@@ -372,7 +381,16 @@ function handler(): Connect.NextHandleFunction {
                 ? { last_sent_at: new Date().toISOString() }
                 : { last_error: `dial tcp ${xb.config.address}: connect: connection refused`, last_error_at: new Date().toISOString() }),
             }
-          : { running: false, seq: xb.status.seq, connected: false, sent: 0, dropped: 0, queued: 0, queue_size: 0 },
+          : {
+              running: false,
+              seq: xb.status.seq,
+              connected: false,
+              sent: 0,
+              dropped: 0,
+              queued: 0,
+              queue_size: 0,
+              local: { dir: '/var/lib/turnout/xborder', retain_days: xb.config.retain_days || 7, written: xb.status.local?.written || 1312 },
+            },
       };
       return send(res, 200, xb);
     }
