@@ -111,6 +111,10 @@ type XBorderLogConfig struct {
 	// unreachable and the queue is full, the oldest record is dropped and
 	// counted (visible as a gap in the record seq). Default 10000.
 	QueueSize int `yaml:"queue_size,omitempty"`
+	// RetainDays is how many days of local records the collector keeps in
+	// /var/lib/turnout/xborder (independent of whether syslog is enabled).
+	// Default 7.
+	RetainDays int `yaml:"retain_days,omitempty"`
 }
 
 func (x *XBorderLogConfig) applyDefaults() {
@@ -131,6 +135,9 @@ func (x *XBorderLogConfig) applyDefaults() {
 	}
 	if x.QueueSize == 0 {
 		x.QueueSize = 10000
+	}
+	if x.RetainDays == 0 {
+		x.RetainDays = 7
 	}
 }
 
@@ -154,6 +161,9 @@ func (c *Config) validateXBorderLog() error {
 // depends on. Shared by Load and the API, so a value the console accepts is
 // one the next restart will also accept. A disabled block is not checked.
 func ValidateXBorderLog(x XBorderLogConfig, logLevel, clashAPI string) error {
+	if x.RetainDays < 0 || x.RetainDays > 90 {
+		return fmt.Errorf("xborder_log.retain_days %d: want 1..90 (0 = default 7)", x.RetainDays)
+	}
 	if !x.Enabled {
 		return nil
 	}

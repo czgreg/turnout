@@ -516,6 +516,7 @@ func main() {
 		TLS:        apiTLS,
 		Auth:       apiAuth,
 		XBorder:    xbLog,
+		XBorderDir: xbLog.LocalDir(),
 	})
 
 	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
@@ -580,10 +581,13 @@ func main() {
 	go ni.Run(ctx)
 
 	// Cross-border access log: one record per connection that left through
-	// an airport node, shipped to a syslog server. Reads only mihomo's local
+	// an airport node. Always recorded locally (7 days by default) and
+	// optionally shipped to a syslog server. Reads only mihomo's local
 	// clash-api and `ss`; never in the forwarding path.
-	// The manager always exists so the console can turn it on later; it
-	// starts nothing while xborder_log.enabled is false.
+	if cfg.DataPlane.LogLevel != "info" && cfg.DataPlane.LogLevel != "debug" {
+		slog.Warn("xborder: data_plane.log_level is not info/debug; short connections and dial failures are not recorded",
+			"log_level", cfg.DataPlane.LogLevel)
+	}
 	if err := xbLog.Start(ctx, cfg.XBorderLog); err != nil {
 		slog.Error("xborder: not started", "err", err)
 	}
@@ -644,6 +648,7 @@ func newXBorderManager(cfg *config.Config, unitPool func(string) string) *xborde
 		Hostname: hostname,
 		Pools:    pools,
 		UnitPool: unitPool,
+		LocalDir: xborder.DefaultLocalDir,
 	})
 }
 

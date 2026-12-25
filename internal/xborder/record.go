@@ -115,3 +115,9 @@ type CollectFields struct {
 }
 
 func fmtTS(t time.Time) string { return t.Format(tsLayout) }
+
+// FormatTS formats t the way Record.TS is written.
+func FormatTS(t time.Time) string { return fmtTS(t) }
+
+// ParseTS parses Record.TS.
+func ParseTS(s string) (time.Time, error) { return time.Parse(tsLayout, s) }

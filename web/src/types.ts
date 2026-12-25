@@ -526,6 +526,15 @@ export interface XBorderLogSettings {
   app_name: string;
   poll_interval_ms: number;
   queue_size: number;
+  retain_days: number;
+}
+
+/** Always-on local record copy: <dir>/xborder-YYYY-MM-DD.jsonl. */
+export interface XBorderLocalStatus {
+  dir?: string;
+  retain_days?: number;
+  written: number;
+  last_error?: string;
 }
 
 export interface XBorderLogStatus {
@@ -540,12 +549,78 @@ export interface XBorderLogStatus {
   last_sent_at?: string;
   last_error?: string;
   last_error_at?: string;
+  local?: XBorderLocalStatus;
 }
 
 export interface XBorderLogView {
   config: XBorderLogSettings;
   status: XBorderLogStatus;
   data_plane_log_level: string;
+}
+
+/* ── 线路观测 (GET /api/observability/user) ─────────────────────────────
+ *
+ * 按终端 IP 聚合本机跨境记录：用户 → 线路（出口节点）→ 目标。
+ * verdict: ok 正常 | line 线路异常 | target 目标异常 | pending 待查 | no_data 无数据。
+ * 归因只用窗口内首次失败之后的对照记录；没有对照就只能「待查」。
+ */
+export type ObsStatus = 'ok' | 'abnormal' | 'pending' | 'no_data';
+export type ObsVerdict = 'ok' | 'line' | 'target' | 'pending' | 'no_data';
+export type ObsBlame = 'line' | 'target' | 'pending';
+
+export interface ObsLine {
+  node: string;
+  pool: string;
+  role?: string;
+  status: ObsStatus;
+  connections: number;
+  failures: number;
+  /** 成功连接时长的中位数（毫秒）；不是 TCP 首包时间。 */
+  median_duration_ms: number;
+}
+
+export interface ObsTargetLine {
+  node: string;
+  pool: string;
+  connections: number;
+  failures: number;
+  status: ObsStatus;
+  blame?: ObsBlame;
+}
+
+export interface ObsTarget {
+  host: string;
+  connections: number;
+  failures: number;
+  status: ObsStatus;
+  lines: ObsTargetLine[];
+}
+
+export interface ObsFailure {
+  ts: string;
+  host: string;
+  node: string;
+  pool: string;
+  /** dial_error 拨号失败 | no_response 无响应 | zero_bytes 字节为 0 */
+  reason: string;
+  error?: string;
+  duration_ms?: number;
+}
+
+export interface ObsUserView {
+  ip: string;
+  window: '1h' | '24h' | string;
+  from: string;
+  to: string;
+  verdict: ObsVerdict;
+  summary: string;
+  connections: number;
+  failures: number;
+  total_failures: number;
+  rescued: number;
+  lines: ObsLine[];
+  targets: ObsTarget[];
+  failure_list: ObsFailure[];
 }
 
 /* ── 池节点清单 (GET /api/pools/nodes) ───────────────────────────────────

@@ -31,6 +31,7 @@ import {
   IconNotification,
   IconFile,
   IconApps,
+  IconBranch,
 } from '@arco-design/web-react/icon';
 import * as api from './api';
 import { ApiError } from './api';
@@ -51,6 +52,7 @@ import TransitionsPage from './pages/Transitions';
 import NetworkPage from './pages/Network';
 import NotificationsPage from './pages/Notifications';
 import XBorderLogPage from './pages/XBorderLog';
+import ObservabilityPage from './pages/Observability';
 import AccountPage from './pages/Account';
 
 const REFRESH_MS = 10000;
@@ -65,7 +67,8 @@ const VIEWS = [
   { key: 'poolnodes', title: '池节点', desc: 'AI 池与非 AI 池下的节点，区分 VIP 与普通', icon: <IconApps /> },
   { key: 'network', title: '网段设置', desc: '被引流的办公网段 —— 改完会重建防火墙规则', icon: <IconSettings /> },
   { key: 'notifications', title: '通知设置', desc: '飞书机器人与此前的推送记录', icon: <IconNotification /> },
-  { key: 'xborder', title: '跨境访问日志', desc: '每条经海外节点的访问发一条记录到 syslog 服务器', icon: <IconFile /> },
+  { key: 'observability', title: '线路观测', desc: '按终端看 用户 → 线路 → 目标 的跨境连接，定位是线路还是目标的问题', icon: <IconBranch /> },
+  { key: 'xborder', title: '跨境访问日志', desc: '本地留存 7 天的跨境记录，可选转发到 syslog 服务器', icon: <IconFile /> },
   { key: 'transitions', title: '池变更审计', desc: '池成员变更历史与隔离名单', icon: <IconHistory /> },
   { key: 'account', title: '账号安全', desc: '修改控制台登录用户名和密码', icon: <IconUser /> },
 ] as const;
@@ -345,6 +348,7 @@ export default function App() {
           {view === 'transitions' && <TransitionsPage snap={snap} reload={() => loadAll(true)} />}
           {view === 'network' && <NetworkPage snap={snap} reload={() => loadAll(true)} />}
           {view === 'notifications' && <NotificationsPage />}
+          {view === 'observability' && <ObservabilityPage snap={snap} />}
           {view === 'xborder' && <XBorderLogPage />}
           {view === 'account' && (
             <AccountPage

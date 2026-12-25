@@ -154,6 +154,7 @@ curl -s -b cookiejar https://<node-ip>:18080/api/status --cacert /var/lib/turnou
 | GET | `/api/watchdog/status` | 旁挂健康判定（探活地址 / 自检项 / 计数） | ✓ |
 | GET | `/api/xborder-log` | 跨境访问日志配置 + 发送状态 | ✓ |
 | PUT | `/api/xborder-log` | 修改跨境访问日志（进程内热切换，不重启） | ✓ |
+| GET | `/api/observability/user?ip=X&window=1h` | 按终端聚合本地跨境记录：用户 → 线路 → 目标 路径与归因 | ✓ |
 
 ---
 
@@ -722,6 +723,80 @@ watchdog 撤下探活地址直到重新合格，`auto_failover: true` 时防火�
 必须是 `info` 或 `debug`（短连接与拨号失败只出现在 mihomo info 日志里）。
 
 写回 `gateway.yaml` 时只改 `xborder_log` 一节，`subscriptions:` 原样保留（有测试守住）。
+
+---
+
+## GET /api/observability/user
+
+按终端（`user` = 终端 IP）聚合本机留存的跨境记录，返回控制台「线路观测」页
+路径图（用户 → 线路 → 目标）与归因结论。数据源是 `xborder` 采集器的本地记录
+（`/var/lib/turnout/xborder/xborder-YYYY-MM-DD.jsonl`，默认保留 7 天），**与 syslog
+转发是否开启无关**；字段与留存见 `docs/design-crossborder-access-log.md`。
+出口节点总览不在这里，直接读 `/api/pools/nodes` 与 `/api/nodes/health`。
+
+查询参数：
+
+- `ip`（必填）：终端 IPv4 地址。
+- `window`：`1h`（默认）或 `24h`。
+
+错误：缺 `ip`、`ip` 不是合法 IP、`window` 非法返回 400；本地记录目录不可读返回 500；
+窗口内没有记录也是 200（`verdict: "no_data"`）。
+
+```json
+{
+  "ip": "198.51.100.20",
+  "window": "1h",
+  "from": "2026-12-25T09:00:00+08:00",
+  "to": "2026-12-25T10:00:00+08:00",
+  "verdict": "line",
+  "summary": "近 1 小时 7 次失败都走线路 US-C30-02；同样的目标走线路 US-A12-01 正常。",
+  "connections": 100,
+  "failures": 7,
+  "total_failures": 8,
+  "rescued": 1,
+  "lines": [
+    {"node": "US-C30-02", "pool": "default-pool", "role": "primary", "status": "abnormal",
+     "connections": 42, "failures": 7, "median_duration_ms": 1800},
+    {"node": "US-A12-01", "pool": "default-pool", "role": "secondary", "status": "ok",
+     "connections": 38, "failures": 0, "median_duration_ms": 320}
+  ],
+  "targets": [
+    {"host": "chatgpt.com", "connections": 17, "failures": 7, "status": "abnormal",
+     "lines": [
+       {"node": "US-C30-02", "pool": "default-pool", "connections": 11, "failures": 7,
+        "status": "abnormal", "blame": "line"},
+       {"node": "US-A12-01", "pool": "default-pool", "connections": 6, "failures": 0, "status": "ok"}
+     ]}
+  ],
+  "failure_list": [
+    {"ts": "2026-12-25T09:58:12.000+08:00", "host": "chatgpt.com", "node": "US-C30-02",
+     "pool": "default-pool", "reason": "dial_error", "error": "dial ... timeout"}
+  ]
+}
+```
+
+字段：
+
+- `verdict`：`ok`（无失败）/ `line`（至少一条线路异常）/ `target`（至少一个目标异常）/
+  `pending`（有失败但缺少对照记录，待查）/ `no_data`（窗口内 0 条连接）。`summary` 是
+  给操作员看的一句话结论。
+- `lines`：终端当前分配到的线路（主 / 备 / 分类池），窗口内没流量的也会列出且
+  `status: "no_data"`；`median_duration_ms` 是成功建连的连接时长中位数（不是首包时间）。
+- `targets[].lines[]`：线路 → 目标 的边；有失败时带 `blame`：`line` / `target` / `pending`。
+- `failure_list`：最近 100 条失败，新的在前；`reason`：`dial_error`（拨号失败）、
+  `no_response`（建连后 ≥10s 且下行 0 字节）、`zero_bytes`（建连后 <10s 且下行 0 字节）。
+- `connections` 含失败与已绕开的连接；`failures` 是实际落到终端的失败数，
+  `total_failures` 是原始失败数，`rescued` 是与失败同端口、10s 内已有成功建连（hedge
+  备用线路抢先成功）的次数。
+
+归因规则（只看窗口内该边首次失败**之后**的对照记录）：
+
+1. 同一目标走别的线路有成功记录 → 归线路；
+2. 否则，同一条线路访问别的目标有成功记录 → 归目标；
+3. 都没有 → `pending`。
+
+`dial_error` 记录只有代理组名、没有节点名：先查该终端当前分配的代理组对应到哪个线路，
+查不到再按 `route.pool` 的主线路归属。
 
 ---
 

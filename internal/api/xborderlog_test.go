@@ -144,7 +144,7 @@ func TestXBorderLogGetShowsDefaultsWhileDisabled(t *testing.T) {
 	if code != http.StatusOK {
 		t.Fatalf("GET = %d %s", code, body)
 	}
-	want := XBorderLogSettings{Framing: "lf", Facility: "local5", AppName: "turnout-xborder", PollIntervalMs: 1000, QueueSize: 10000}
+	want := XBorderLogSettings{Framing: "lf", Facility: "local5", AppName: "turnout-xborder", PollIntervalMs: 1000, QueueSize: 10000, RetainDays: 7}
 	if v.Config != want {
 		t.Errorf("config = %+v, want %+v", v.Config, want)
 	}

@@ -86,8 +86,9 @@ export default function XBorderLogPage() {
   const pollProb =
     form && (form.poll_interval_ms < 200 || form.poll_interval_ms > 10000) ? '采样间隔须在 200–10000 毫秒之间' : null;
   const queueProb = form && (form.queue_size < 100 || form.queue_size > 1000000) ? '队列须在 100–1000000 条之间' : null;
+  const retainProb = form && (form.retain_days < 1 || form.retain_days > 90) ? '保留天数须在 1–90 天之间' : null;
   const enableBlocked = !!form?.enabled && !levelOk;
-  const canSave = dirty && !addrProb && !pollProb && !queueProb && !enableBlocked && !busy;
+  const canSave = dirty && !addrProb && !pollProb && !queueProb && !retainProb && !enableBlocked && !busy;
 
   const set = <K extends keyof XBorderLogSettings>(k: K, v: XBorderLogSettings[K]) =>
     setForm((f) => (f ? { ...f, [k]: v } : f));
@@ -105,7 +106,7 @@ export default function XBorderLogPage() {
       const v = await api.putXBorderLog(patch);
       setView(v);
       setForm(v.config);
-      Message.success(v.config.enabled ? '已保存并生效，正在连接日志服务器' : '已保存，跨境访问日志已关闭');
+      Message.success(v.config.enabled ? '已保存并生效，正在连接日志服务器' : '已保存，已关闭转发；本地记录继续');
     } catch (e) {
       Message.error((e as Error).message);
     } finally {
@@ -117,10 +118,10 @@ export default function XBorderLogPage() {
     if (!canSave) return;
     if (saved?.enabled && form && !form.enabled) {
       Modal.confirm({
-        title: '关闭跨境访问日志？',
+        title: '关闭转发到日志服务器？',
         content: (
           <p className="small">
-            关闭后，跨境访问将不再记录，期间的访问事后也无法补录。还没发出的
+            关闭后不再向日志服务器发送记录。本地记录不受影响，仍保留最近 {form?.retain_days || 7} 天，控制台「线路观测」照常可用。还没发出的
             {st?.queued ? ` ${st.queued} 条` : ''}记录会被丢弃。服务器地址会保留，下次开启无需重填。
           </p>
         ),
@@ -136,7 +137,18 @@ export default function XBorderLogPage() {
   const statusAlert = useMemo(() => {
     if (!view || !st) return null;
     if (!view.config.enabled) {
-      return <Alert className="mb" type="warning" content="跨境访问日志未开启 —— 经海外节点的访问目前没有任何记录。" />;
+      const local = st.local;
+      return (
+        <Alert
+          className="mb"
+          type="info"
+          content={
+            local?.dir
+              ? `未开启 syslog 转发；采集器仍在本地记录，保留最近 ${local.retain_days || 7} 天（${local.dir}），控制台「线路观测」读取的就是这份记录。`
+              : `未开启 syslog 转发；本地记录默认保留最近 ${view.config.retain_days || 7} 天，控制台「线路观测」读取的就是这份记录。`
+          }
+        />
+      );
     }
     if (st.connected) {
       return (
@@ -245,6 +257,20 @@ export default function XBorderLogPage() {
                 />
                 <div className="small dim mt">服务器断开时记录在内存排队；按当前约 700 条/小时，1 万条约可撑 14 小时。网关重启会清空队列。</div>
                 {queueProb && <div className="err small mt">{queueProb}</div>}
+
+                <div className="small dim mb mt">本地记录保留天数</div>
+                <InputNumber
+                  value={form.retain_days}
+                  min={1}
+                  max={90}
+                  step={1}
+                  onChange={(v) => set('retain_days', Number(v))}
+                  disabled={busy}
+                />
+                <div className="small dim mt">
+                  不论是否开启转发，采集器都会在本机 /var/lib/turnout/xborder 按天保留一份；超出天数的文件自动清理。约 15 MB/天。
+                </div>
+                {retainProb && <div className="err small mt">{retainProb}</div>}
               </Collapse.Item>
             </Collapse>
 
@@ -268,7 +294,20 @@ export default function XBorderLogPage() {
               size="small"
               data={[
                 {
-                  label: '连接',
+                  label: '本地记录',
+                  value: st?.local?.dir ? (
+                    <span>
+                      已开启 · 保留 {st.local.retain_days || view.config.retain_days} 天 · 本次已写{' '}
+                      <span className="num">{st.local.written}</span> 条
+                      <div className="small dim mono">{st.local.dir}</div>
+                      {st.local.last_error && <div className="small err mono">{st.local.last_error}</div>}
+                    </span>
+                  ) : (
+                    <Tag color="orange">未配置</Tag>
+                  ),
+                },
+                {
+                  label: '转发连接',
                   value: !st?.running ? (
                     <Tag>未运行</Tag>
                   ) : st.connected ? (
@@ -315,6 +354,10 @@ export default function XBorderLogPage() {
         <ul className="small" style={{ margin: 0, paddingLeft: 18, lineHeight: 1.9 }}>
           <li>
             <b>记录范围</b>：经机场节点出墙的连接，以及经海外节点的拨号失败。国内直连、广告拦截、网关自身连接不记。
+          </li>
+          <li>
+            <b>本地留存</b>：不论是否开启转发，都按天写入 /var/lib/turnout/xborder/xborder-YYYY-MM-DD.jsonl，默认保留最近 7 天；
+            「线路观测」页读本地记录，关闭转发不影响它。
           </li>
           <li>
             <b>每条记录</b>：终端 IP 与端口、开始/结束时间与时长、域名、终端原本要连的 IP、端口、命中规则、出口池与代理链、出口节点及地区、上下行字节、结果与错误原文。

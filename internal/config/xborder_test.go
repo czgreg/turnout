@@ -19,7 +19,8 @@ func TestXBorderLogDefaultsOnlyWhenEnabled(t *testing.T) {
 	on := XBorderLogConfig{Enabled: true, Address: "192.0.2.50:514"}
 	on.applyDefaults()
 	want := XBorderLogConfig{Enabled: true, Address: "192.0.2.50:514", Framing: "lf",
-		Facility: "local5", AppName: "turnout-xborder", PollInterval: time.Second, QueueSize: 10000}
+		Facility: "local5", AppName: "turnout-xborder", PollInterval: time.Second, QueueSize: 10000,
+		RetainDays: 7}
 	if on != want {
 		t.Errorf("defaults = %+v, want %+v", on, want)
 	}
@@ -54,6 +55,8 @@ func TestValidateXBorderLog(t *testing.T) {
 		"app name space":  func(c *Config) { c.XBorderLog.AppName = "a b" },
 		"poll too fast":   func(c *Config) { c.XBorderLog.PollInterval = 10 * time.Millisecond },
 		"queue too small": func(c *Config) { c.XBorderLog.QueueSize = 5 },
+		"retain negative": func(c *Config) { c.XBorderLog.RetainDays = -1 },
+		"retain too long": func(c *Config) { c.XBorderLog.RetainDays = 91 },
 		"log level warn":  func(c *Config) { c.DataPlane.LogLevel = "warning" },
 		"no clash api":    func(c *Config) { c.DataPlane.ClashAPI.ExternalController = "" },
 	}
@@ -67,6 +70,10 @@ func TestValidateXBorderLog(t *testing.T) {
 	off := &Config{}
 	if err := off.validateXBorderLog(); err != nil {
 		t.Errorf("disabled must not validate: %v", err)
+	}
+	off.XBorderLog.RetainDays = 30
+	if err := off.validateXBorderLog(); err != nil {
+		t.Errorf("retain_days must be accepted while shipping is disabled: %v", err)
 	}
 }
 
