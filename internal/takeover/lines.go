@@ -16,12 +16,6 @@ import (
 // time: which pair is failing its users right now. With the stock engine
 // there is no report and nothing here applies.
 const (
-	// A pair is in distress when this many consecutive client connections,
-	// to at least this many destinations, failed on both of its lines.
-	distressConns = 3
-	distressDests = 2
-	// The failures must still be happening.
-	distressFresh = 15 * time.Second
 	// They must have gone on this long before the pair is abandoned. The
 	// controller's own probe of the line has to fail within the same time.
 	distressFor = 10 * time.Second
@@ -30,9 +24,6 @@ const (
 	distressRetry = 5 * time.Second
 	// How often the report is polled between passes.
 	linesEvery = 2 * time.Second
-	// How long a line stays listed in the status after real traffic put it
-	// aside.
-	avoidedShown = 30 * time.Minute
 )
 
 func (e *clash) lines(ctx context.Context) (*linestat.Snapshot, error) {
@@ -81,7 +72,7 @@ func (c *Controller) readLines(ctx context.Context, t *mihomo.Topology) {
 			if m.AvoidedAt == nil {
 				continue
 			}
-			if ls.At.Sub(*m.AvoidedAt) < avoidedShown {
+			if m.AvoidedWithin(ls.At, linestat.AvoidedShown) {
 				sum.Avoided = append(sum.Avoided, name)
 			}
 			if last, seen := c.avoidSeen[name]; !seen || m.AvoidedAt.After(last) {
@@ -123,7 +114,7 @@ func (c *Controller) distressed(pair string) (since time.Time, ok bool) {
 		return
 	}
 	d := c.lines.Groups[pair].Distress
-	if d == nil || d.Count < distressConns || d.Destinations < distressDests || c.lines.At.Sub(d.Last) > distressFresh {
+	if !d.Active(c.lines.At) {
 		return
 	}
 	return d.Since, true
@@ -235,8 +226,7 @@ func (c *Controller) needsRelief(ls *linestat.Snapshot, now time.Time) bool {
 	c.dueMu.Lock()
 	defer c.dueMu.Unlock()
 	for pair, g := range ls.Groups {
-		d := g.Distress
-		if d == nil || d.Count < distressConns || d.Destinations < distressDests || ls.At.Sub(d.Last) > distressFresh {
+		if !g.Distress.Active(ls.At) {
 			continue
 		}
 		if due, known := c.due[pair]; !known || !now.Before(due) {

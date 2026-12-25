@@ -80,3 +80,28 @@ type Distress struct {
 	Count        int `json:"count"`
 	Destinations int `json:"destinations"`
 }
+
+// A pair is in distress when this many consecutive client connections, to at
+// least this many destinations, failed on both of its lines, and the latest
+// failure is still fresh at the snapshot time.
+const (
+	DistressConns = 3
+	DistressDests = 2
+	DistressFresh = 15 * time.Second
+)
+
+// AvoidedShown is how long a line stays listed after real traffic put it
+// aside.
+const AvoidedShown = 30 * time.Minute
+
+// Active reports whether d still describes failures happening at the snapshot
+// time at. The controller uses it to decide whether to rescue a pair, and the
+// sampler uses it to report how many pairs are distressed now.
+func (d *Distress) Active(at time.Time) bool {
+	return d != nil && d.Count >= DistressConns && d.Destinations >= DistressDests && at.Sub(d.Last) <= DistressFresh
+}
+
+// AvoidedWithin reports whether real traffic put m aside within window before at.
+func (m Member) AvoidedWithin(at time.Time, window time.Duration) bool {
+	return m.AvoidedAt != nil && at.Sub(*m.AvoidedAt) < window
+}

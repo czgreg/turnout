@@ -67,8 +67,8 @@ type LinesPart struct {
 	NoResponse  int64  `json:"no_response"`
 	WouldHedge  int64  `json:"would_hedge"`
 	Reaped      int64  `json:"reaped"`
-	// Avoided is how many lines real traffic has put aside at some point;
-	// Distress is how many pairs have users failing on both lines now.
+	// Avoided is how many lines real traffic has put aside in the last 30
+	// minutes; Distress is how many pairs have users failing on both lines now.
 	Avoided  int `json:"avoided"`
 	Distress int `json:"distress"`
 }
@@ -82,7 +82,7 @@ func sumLines(ls *linestat.Snapshot) *LinesPart {
 		p.AltWon += g.AltWon
 		p.BothDead += g.BothDead
 		p.Unhedged += g.Unhedged
-		if g.Distress != nil {
+		if g.Distress.Active(ls.At) {
 			p.Distress++
 		}
 	}
@@ -93,7 +93,7 @@ func sumLines(ls *linestat.Snapshot) *LinesPart {
 		p.NoResponse += m.NoResponse
 		p.WouldHedge += m.WouldHedge
 		p.Reaped += m.Reaped
-		if m.AvoidedAt != nil {
+		if m.AvoidedWithin(ls.At, linestat.AvoidedShown) {
 			p.Avoided++
 		}
 	}
