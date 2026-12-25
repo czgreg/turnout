@@ -3,8 +3,9 @@
 #
 # Outputs $OUT_DIR/turnout-stage.tgz containing:
 #   turnout-gateway          (linux/amd64, built from this checkout, version-stamped)
-#   mihomo                (1.19.x linux/amd64, the data plane: the stock
-#                          release, or this repo's forwarder with ENGINE=embedded)
+#   mihomo                (1.19.x linux/amd64, the data plane: this repo's
+#                          forwarder by default, or the stock release with
+#                          ENGINE=official)
 #   geoip.metadb          (mihomo's MaxMind DB; required by geoip routing rules)
 #   gateway.yaml          (operator-supplied; defaults to ./gateway.yaml)
 #   <deploy/node/* files> (install.sh, *.service, nft.conf.tmpl,
@@ -23,7 +24,7 @@
 # Env overrides:
 #   GATEWAY_YAML       path to gateway.yaml (default: ./gateway.yaml)
 #   MIHOMO_VERSION     mihomo version       (default: 1.19.26)
-#   ENGINE             official | embedded  (default: official; see step 2)
+#   ENGINE             official | embedded  (default: embedded; see step 2)
 #   STAGE_CACHE        cache dir for downloaded binaries (default: ./.cache)
 #   OUT_DIR            output directory (default: ./build)
 #   GOARCH             target arch (default: amd64; set arm64 for ARM nodes)
@@ -38,7 +39,7 @@ MIHOMO_VERSION="${MIHOMO_VERSION:-1.19.26}"
 STAGE_CACHE="${STAGE_CACHE:-./.cache}"
 OUT_DIR="${OUT_DIR:-./build}"
 GOARCH="${GOARCH:-amd64}"
-ENGINE="${ENGINE:-official}"
+ENGINE="${ENGINE:-embedded}"
 
 log() { printf '[stage] %s\n' "$*"; }
 fail() { printf '[stage][FAIL] %s\n' "$*" >&2; exit 1; }
@@ -95,13 +96,14 @@ ls -lh "$STAGE_DIR/turnout-opscheck" | awk '{print "[stage] turnout-opscheck", $
 
 # 2. Data-plane binary, installed as `mihomo` either way.
 #
-#   ENGINE=official  (default) the stock mihomo release. Use the "compatible"
-#                    build (non-AMD64-v3) so it also runs on older node
-#                    hardware that lacks AVX2.
-#   ENGINE=embedded  this repository's forwarder (cmd/forwarder): the same
-#                    engine version linked as a library, plus the line group.
-#                    It takes the same command line and the same config, so
-#                    switching back is a redeploy with ENGINE=official.
+#   ENGINE=embedded  (default) this repository's forwarder (cmd/forwarder):
+#                    the same engine version linked as a library, plus the
+#                    line group. It takes the same command line and the same
+#                    config, so switching back is a redeploy with
+#                    ENGINE=official.
+#   ENGINE=official  the stock mihomo release. Use the "compatible" build
+#                    (non-AMD64-v3) so it also runs on older node hardware
+#                    that lacks AVX2.
 case "$ENGINE" in
   official)
     M_PKG="mihomo-linux-${GOARCH}-compatible-v${MIHOMO_VERSION}"

@@ -25,15 +25,6 @@ export interface PoolSizing {
   supply_limited: boolean;
 }
 
-export interface PoolStability {
-  window_hours: number;
-  swap_count: number;
-  rollback_count: number;
-  unique_nodes_in: number;
-  unique_nodes_out: number;
-  oldest_at?: string;
-}
-
 export interface Capacity {
   sustained_max_users: number;
   degraded_max_users: number;
@@ -52,7 +43,6 @@ export interface Status {
   pool_last_update?: string;
   sizing_mode?: string;
   pool_sizing?: PoolSizing;
-  pool_stability_24h?: PoolStability;
   capacity?: Capacity;
 }
 
@@ -226,22 +216,6 @@ export interface Subscription {
 
 export interface RefreshInterval {
   seconds: number;
-}
-
-export interface Transition {
-  at: string;
-  type: string; // auto_swap | emergency_evict | emergency_swap | rollback
-  added?: string[];
-  removed?: string[];
-  pool_before?: string[];
-  pool_after?: string[];
-  reason?: string;
-  source?: string; // scorer | operator_api | operator_yaml
-}
-
-export interface Transitions {
-  transitions: Transition[];
-  quarantine?: Record<string, string>;
 }
 
 export interface TerminalNode {

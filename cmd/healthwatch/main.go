@@ -13,8 +13,6 @@
 //   - /healthz: data-path assertion verdict + failing check names
 //   - /api/status: pool size, K, tier-1 count, last scoring/refresh times
 //   - /api/nodes/health: in-pool nodes with RTT/jitter/fail/probe counts
-//   - /api/pool/transitions: churn count in this interval (the optimisation
-//     signal) plus the 5m/1h/24h windows
 //   - rendered config: mtime/bytes, fallback group count, per-term rule count
 //   - journald: hot reloads/failures, scored rounds, warm-up skips, warning
 //     and error counts for both units
@@ -162,17 +160,17 @@ func main() {
 // cursor (derived from the previous tick time), the last config mtime, the
 // terminal IP to inspect, and the console session.
 type sampler struct {
-	api      string
-	clash    string
-	probeIP  string
-	user     string
-	password string
-	loggedIn bool
-	cfgPath  string
-	outDir   string
-	preload  []string
-	dnsAddr  string
-	confPath string
+	api       string
+	clash     string
+	probeIP   string
+	user      string
+	password  string
+	loggedIn  bool
+	cfgPath   string
+	outDir    string
+	preload   []string
+	dnsAddr   string
+	confPath  string
 	startedAt time.Time
 
 	lastMtime   time.Time

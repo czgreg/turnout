@@ -85,7 +85,7 @@ PUT /api/auth/credentials
 | 调用方 | 做法 |
 |---|---|
 | 节点上的 healthwatch | `--api-user/--api-password`（默认 turnout/turnout），cookie jar 保存会话，401 时自动重登 |
-| 节点上的 `observe.sh` / `verify-bypass.sh` / `pool-monitor.py` | 用 `TURNOUT_USER` / `TURNOUT_PASSWORD` 登录一次，会话保持到本次运行结束 |
+| 节点上的 `observe.sh` / `verify-bypass.sh` | 用 `TURNOUT_USER` / `TURNOUT_PASSWORD` 登录一次，会话保持到本次运行结束 |
 | 笔记本 `make status` 等、`deploy.sh` | `scripts/api-login.sh` 登录并把 cookie 写进 `.turnout/<host>.cookies`；凭据同样来自 `TURNOUT_USER` / `TURNOUT_PASSWORD` |
 
 **改了控制台密码，上面这些全部要同步改**，否则脚本会在下一次调用时拿到 401。
@@ -144,8 +144,6 @@ curl -s -b cookiejar https://<node-ip>:18080/api/status --cacert /var/lib/turnou
 | GET | `/api/pool/terminals` | 枚举每个路由单元（IP 或 suffix 桶）的 AI / 非 AI 出口 + 当前 pin | ✓ |
 | GET | `/api/pool/terminals/active` | 终端视角：节点观察到的真实终端地址 + AI / 非 AI 出口（无桶） | ✓ |
 | PUT | `/api/pool/terminal?ip=X` | 钉住某 IP 各类的 primary 出口，写回 gateway.yaml 并热重载 | ✓ |
-| GET | `/api/pool/transitions?limit=N` | 池组成变更审计日志 + 当前隔离名单 | ✓ |
-| POST | `/api/pool/rollback` | 回滚最近 N 次池变更 + 隔离被回滚节点 | ✓ |
 | GET | `/api/notifications/status` | 通知系统配置快照（不含 secret） | ✓ |
 | POST | `/api/notifications/lark` | 设置/更新 Lark webhook url + secret | ✓ |
 | DELETE | `/api/notifications/lark` | 移除 Lark webhook（停止外发，本地日志保留） | ✓ |
@@ -169,15 +167,15 @@ curl -s -b cookiejar https://<node-ip>:18080/api/status --cacert /var/lib/turnou
 
 内置 Web 控制台（React + Arco Design，源码在 `web/`，构建产物在
 `internal/api/ui/`，用 `go:embed` 编进二进制）。总览 + 节点状态 + 订阅管理 +
-终端查询 + 池变更审计 + 网段设置 + 通知设置。`/ui` 会 301 到 `/ui/`；各页面地址为
+终端查询 + 网段设置 + 通知设置。`/ui` 会 301 到 `/ui/`；各页面地址为
 `/ui/#/overview`、`#/nodes`、`#/subs`、`#/whitelist`、`#/terminal`、
-`#/transitions`、`#/network`、`#/notifications`。
+`#/network`、`#/notifications`。
 
 控制台读取的端点：`/healthz`、`/api/status`、`/api/proxies/active`、
 `/api/nodes/health`、`/api/subscriptions`（含 POST / PUT / DELETE）、
 `/api/subscribe/refresh`、`/api/subscribe/refresh-interval`、
 `/api/whitelist`（含 PUT）、`/api/rule-sets`、
-`/api/pool/transitions`、`/api/pool/terminal`、`/api/node/network`（含 PUT）。
+`/api/pool/terminal`、`/api/node/network`（含 PUT）。
 改这些端点的响应结构时，
 同步改 `web/src/types.ts`，并跑 `make ui`。
 
@@ -245,7 +243,7 @@ curl -s -b cookiejar https://<node-ip>:18080/api/status --cacert /var/lib/turnou
 - `unhedged` 是首包不是完整 TLS ClientHello、因此没有做首包对冲的连接数。`both_dead` 是两条线路都失败的连接数；`distress` 只在连续出现这种连接且期间没有任何成功时存在，`destinations` 是涉及的不同目的地数量（转发程序只保存目的地的哈希）。
 - 字段含义和上线时各自看什么见 [转发程序运行说明](forwarder.md)。
 
-接管模式下只有 `out` 和 `pin` 允许通过 `/api/proxies/select` 手动选择，旧 `/api/pool/rollback` 不可用（409）。单终端钉住仍通过 `/api/pool/terminal` 配置。运行约束及自动故障恢复见 [接管运行说明](takeover.md)。
+接管模式下只有 `out` 和 `pin` 允许通过 `/api/proxies/select` 手动选择。单终端钉住仍通过 `/api/pool/terminal` 配置。运行约束及自动故障恢复见 [接管运行说明](takeover.md)。
 
 ## GET /api/status
 
@@ -393,7 +391,7 @@ post Plan-A 语义注意：
 |---|---|
 | `active_group` | `out` selector 当前指向的 group（`default-pool` / `pin` / `DIRECT`） |
 | `pool_mode` | `node_qualify.pool_mode`：`auto`（scorer 自动换池）/ `manual`（手动维护）|
-| `last_swap_at` | 池成员最近一次变更时间。频繁变化说明 scorer 在抖动，配合 `/api/pool/transitions` 查原因 |
+| `last_swap_at` | 池成员最近一次变更时间。频繁变化说明 scorer 在抖动 |
 | `pool_size` | routing pool 成员数（K-gating top-K）。K-gating 未启用时等于所有合格候选数 |
 | `nodes[]` | 当前 routing pool 成员（K-gating top-K 子集）。scorer 不活跃时降级为全量 default-pool 成员 |
 | `nodes[].fail_rate` | 来自 NodeScorer 的探针失败率（0.0–1.0）。scorer 不可用时为 -1 |
@@ -987,7 +985,7 @@ curl -b cookiejar \
 
 第三方对接建议：
 - 用户报告"访问慢"时，先调一次此端点，立刻拿到 (primary, secondary) + 它们的 probe / passive 数据，足够判定问题来自机场端还是终端端。
-- `active_node == ""` 表示这个 terminal 当前两个备份都不可用。配合 `/api/pool/state` 看 emergency 事件，决定是 hot-reload 还是手动改 yaml。
+- `active_node == ""` 表示这个 terminal 当前两个备份都不可用。可结合 `/api/nodes/health` 和 `/api/status` 判断节点状态与接管状态。
 - HRW 是确定性的——同一 IP + 同一池成员永远同一答案。换池成员后，只有原本被分到被换节点的 terminal 会有新分配。
 
 `pinned`（顶层与 `pools[]` 内都有）：该类的出口被运营方钉住（`gateway.yaml` 的
@@ -1254,95 +1252,7 @@ terminal_pins:
 
 ---
 
-## GET /api/pool/transitions
-
-返回池组成变更审计日志（K-gating 自动 swap、emergency evict/promote、operator rollback）+ 当前因 rollback 被隔离的节点列表。
-
-```bash
-curl -b cookiejar \
-  "https://turnout-89:18080/api/pool/transitions?limit=20"
-```
-
-```json
-{
-  "transitions": [
-    {
-      "at": "2026-06-09T13:42:11Z",
-      "type": "auto_swap",
-      "added": ["fishcloud/🇺🇸 美国02"],
-      "removed": ["ctc-02/US-C30-04-SNAP"],
-      "pool_before": ["ash/...01", "ctc-02/04-SNAP", "..."],
-      "pool_after": ["ash/...01", "fishcloud/02", "..."],
-      "reason": "K-gating composite-score swap",
-      "source": "scorer"
-    },
-    {
-      "at": "2026-06-09T13:55:30Z",
-      "type": "rollback",
-      "added": ["ctc-02/US-C30-04-SNAP"],
-      "removed": ["fishcloud/🇺🇸 美国02"],
-      "reason": "operator rollback (1 step(s))",
-      "source": "operator_api"
-    }
-  ],
-  "quarantine": {
-    "fishcloud/🇺🇸 美国02": "2026-06-09T14:55:30Z"
-  }
-}
-```
-
-字段：
-- `transitions[].type`：`auto_swap`（K-gating 决策）/ `emergency_evict` / `emergency_swap`（emergency_promote_chain 顶替）/ `rollback`（操作员回滚）
-- `transitions[].source`：`scorer`（系统）/ `operator_api`（API 调用）/ `operator_yaml`（yaml 编辑后 reconcile）
-- `transitions[].added` / `removed`：相对前一状态的差集，按字典序
-- `pool_before` / `pool_after`：完整快照
-- `quarantine`：节点 → 隔离截止时间。被 rollback 移出的节点在隔离期内 K-gating 不会重新选中
-
-`limit` 默认 50，最大 500。日志保留最近 200 条（capped），超出会被滚动覆盖。
-
-503：scorer 未启用。
-
----
-
-## POST /api/pool/rollback
-
-回滚最近 N 次池变更，并把"刚被加入"的节点放进 rollback 隔离区。下一次 K-gating round 不会重新选中这些节点（直到隔离期满）——给操作员留排查 + 改 yaml + 决定是否延长隔离的时间窗口。
-
-```bash
-curl -X POST -b cookiejar -H "Content-Type: application/json" \
-  -d '{"steps": 1, "quarantine_seconds": 3600}' \
-  https://turnout-89:18080/api/pool/rollback
-```
-
-请求体（全部可选）：
-- `steps`：回滚步数。默认 1，最大 = 当前 transitions 长度
-- `quarantine_seconds`：被回滚节点的隔离时长。默认 3600 (1h)，最大 7×24×3600 (7d)
-
-成功响应：
-```json
-{
-  "steps_requested": 1,
-  "steps_applied": 1,
-  "reverted_transition_types": ["auto_swap"],
-  "new_pool": ["ash/...01", "ash/...02", "ash/...03", "ctc-02/04-SNAP", ...],
-  "quarantined": ["fishcloud/🇺🇸 美国02"],
-  "quarantine_until": "2026-06-09T14:55:30Z"
-}
-```
-
-失败：
-- 400：`pool_mode=manual`（manual 模式应使用 `/api/pool/clear-emergency`）
-- 400：JSON 格式错误
-
-注意：
-- 回滚自身也会被记入 transitions（type=`rollback`），但不可被进一步 rollback——避免回滚链条混乱
-- 回滚后立刻触发 mihomo hot-reload，无需等下一个 5min scoring round
-- 隔离期到期后，节点再次按正常 K-gating 评分；如果它仍是 top-K，会被重新选中。**隔离不是永久排除**——永久排除请改 yaml + redeploy
-- 多次连续 rollback：每次回滚都是基于"当前 transitions 中最末一个非 rollback 项"，所以连续调用确实能往前再走一步
-
----
-
-## 错误码
+## GET /api/notifications/status
 
 返回通知系统当前配置 + 健康状态。永远不返回 secret 本身（哪怕已配置），只返回 `secret_configured: true/false`。
 

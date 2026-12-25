@@ -67,4 +67,4 @@ visudo -c -f /etc/sudoers.d/turnout-deploy
 echo "[setup-ssh] verifying NOPASSWD sudo"
 ssh -o BatchMode=yes "$NODE" 'sudo -n systemctl is-active turnout-gateway >/dev/null && echo NOPASS_OK'
 
-echo "[setup-ssh] DONE — try 'make deploy-fast'"
+echo "[setup-ssh] DONE — try 'make redeploy NODE=...' or 'make deploy NODE=...'"

@@ -133,10 +133,6 @@ code { padding: 1px 5px; border-radius: 4px; background: var(--color-fill-2); }
 .pool-ring { display: flex; flex-direction: column; align-items: center; line-height: 1.2; }
 .pool-ring b { font-size: 26px; }
 .pool-ring span { font-size: 12px; color: var(--color-text-3); }
-.stab {
-  margin-top: 14px; padding: 10px 12px; border-radius: 6px; font-size: 13px;
-  background: var(--color-fill-1); color: var(--color-text-2);
-}
 
 .capacity { display: flex; gap: 40px; }
 .cap-num { font-size: 32px; font-weight: 650; color: rgb(var(--green-6)); line-height: 1.2; }
@@ -179,10 +175,6 @@ code { padding: 1px 5px; border-radius: 4px; background: var(--color-fill-2); }
 }
 .metric .dim { font-size: 12px; }
 .metric-v { font-size: 18px; font-weight: 600; font-variant-numeric: tabular-nums; }
-
-/* ---------------------------------------------------------- transitions */
-.mini-stat .arco-statistic-value { font-weight: 650; }
-.pool-diff { display: flex; flex-direction: column; gap: 8px; padding: 4px 8px; }
 
 /* ---------------------------------------------------------------- login */
 .login {

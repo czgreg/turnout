@@ -2,7 +2,7 @@
 
 本页说明 `cmd/forwarder` 是什么、怎么配置、上线每一步看什么、怎么回退。设计依据见 [无感知切换设计](takeover-imperceptible-failover-design.md)，开发阶段和实测记录见 [开发计划](takeover-imperceptible-failover-plan.md)。
 
-状态：代码在功能分支上，没有部署过。本页的数字全部来自本机隔离实验，不是生产结果。
+状态：已合并到 main 并部署到生产；当前生产使用转发程序并启用 `takeover.hedge.mode: hedge`。除特别说明外，本页的数字仍来自本机隔离实验，不是生产测量结果。
 
 ## 它是什么
 
@@ -127,7 +127,7 @@ make opslog NODE=<用户>@<节点>       # 最近 20 条结论（JSONL）
 | 4 | 清空 `scope` | 同上；另看 `sticky_pools` 里各池的换出口次数（事件日志里的 `hold`）是否可接受 | 同上 |
 | 5（可选） | `stall_after_ms: 3000` | `reaped` 只在线路失效时增长；没有“长时间等待的请求被断开”的报障 | 改回 0 |
 
-`make deploy-engine` 只换 `/usr/local/bin/mihomo` 并重启 `turnout-mihomo`，不动网关程序、`gateway.yaml`、已渲染的引擎配置、nft 规则和内核参数，也不经过全量重装的预检。旧程序保留在节点的 `/var/lib/turnout/engine-rollback-*/`。全量重装（`make redeploy`）时用 `ENGINE=embedded` 环境变量选择转发程序，默认仍是官方引擎。
+`make deploy-engine` 只换 `/usr/local/bin/mihomo` 并重启 `turnout-mihomo`，不动网关程序、`gateway.yaml`、已渲染的引擎配置、nft 规则和内核参数，也不经过全量重装的预检。旧程序保留在节点的 `/var/lib/turnout/engine-rollback-*/`。全量重装（`make redeploy`）默认使用 embedded 转发程序；需要官方引擎时显式设置 `ENGINE=official`。
 
 升级引擎版本：改 `go.mod` 里的引擎版本和 `MIHOMO_VERSION`（两者不一致时构建会拒绝），在隔离实验里重跑全部对照，再按第 1 步部署。
 

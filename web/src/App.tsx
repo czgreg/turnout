@@ -15,7 +15,6 @@ import {
 } from '@arco-design/web-react';
 import {
   IconDashboard,
-  IconHistory,
   IconLink,
   IconMoonFill,
   IconPoweroff,
@@ -47,7 +46,6 @@ import WhitelistPage from './pages/Whitelist';
 import Terminal from './pages/Terminal';
 import PoolInventory from './pages/PoolInventory';
 import TerminalExits from './pages/TerminalExits';
-import TransitionsPage from './pages/Transitions';
 import NetworkPage from './pages/Network';
 import NotificationsPage from './pages/Notifications';
 import XBorderLogPage from './pages/XBorderLog';
@@ -66,7 +64,6 @@ const VIEWS = [
   { key: 'network', title: '网段设置', desc: '被引流的办公网段 —— 改完会重建防火墙规则', icon: <IconSettings /> },
   { key: 'notifications', title: '通知设置', desc: '飞书机器人与此前的推送记录', icon: <IconNotification /> },
   { key: 'xborder', title: '跨境访问日志', desc: '每条经海外节点的访问发一条记录到 syslog 服务器', icon: <IconFile /> },
-  { key: 'transitions', title: '池变更审计', desc: '池成员变更历史与隔离名单', icon: <IconHistory /> },
   { key: 'account', title: '账号安全', desc: '修改控制台登录用户名和密码', icon: <IconUser /> },
 ] as const;
 type View = (typeof VIEWS)[number]['key'];
@@ -141,7 +138,7 @@ export default function App() {
     const slot = <T,>(p: Promise<T>) =>
       p.then((data) => ({ data }), (e: Error) => ({ err: e.message, status: (e as ApiError).status }));
 
-    const [healthz, status, active, pools, health, subs, interval, wl, ruleSets, trans, network, signal, watchdog] = await Promise.all([
+    const [healthz, status, active, pools, health, subs, interval, wl, ruleSets, network, signal, watchdog] = await Promise.all([
       api.getHealthz().catch(() => null),
       slot(api.getStatus()),
       slot(api.getActive()),
@@ -151,7 +148,6 @@ export default function App() {
       slot(api.getRefreshInterval()),
       slot(api.getWhitelist()),
       slot(api.getRuleSets()),
-      slot(api.getTransitions()),
       slot(api.getNodeNetwork()),
       slot(api.getNodeSignal()),
       // Not wrapped in slot(): the endpoint answers 503 WITH a body when the
@@ -170,7 +166,7 @@ export default function App() {
       setAuthError('登录已过期 —— 请重新登录');
       return;
     }
-    setSnap({ healthz, status, active, pools, health, subs, interval, wl, ruleSets, trans, network, signal, watchdog, updatedAt: new Date() });
+    setSnap({ healthz, status, active, pools, health, subs, interval, wl, ruleSets, network, signal, watchdog, updatedAt: new Date() });
   }, []);
 
   useEffect(() => {
@@ -342,7 +338,6 @@ export default function App() {
           {view === 'terminal' && <Terminal snap={snap} />}
           {view === 'exits' && <TerminalExits />}
           {view === 'poolnodes' && <PoolInventory />}
-          {view === 'transitions' && <TransitionsPage snap={snap} reload={() => loadAll(true)} />}
           {view === 'network' && <NetworkPage snap={snap} reload={() => loadAll(true)} />}
           {view === 'notifications' && <NotificationsPage />}
           {view === 'xborder' && <XBorderLogPage />}

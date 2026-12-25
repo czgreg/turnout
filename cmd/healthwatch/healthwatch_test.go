@@ -90,7 +90,6 @@ func TestSummaryAdd(t *testing.T) {
 	s.add(Sample{
 		TS:      now,
 		Health:  HealthPart{OK: true},
-		Churn:   &ChurnPart{Interval: 2},
 		Reload:  ReloadPart{FallbackGroups: 68},
 		Journal: JournalPart{HotReloads: 1, LastDurationMs: 600, GatewayWarns: 1},
 		DNS:     &DNSPart{Domain: "a", OK: true, Ms: 100},
@@ -101,7 +100,6 @@ func TestSummaryAdd(t *testing.T) {
 	s.add(Sample{
 		TS:      now,
 		Health:  HealthPart{OK: false},
-		Churn:   &ChurnPart{Interval: 1},
 		Reload:  ReloadPart{FallbackGroups: 68, ProbingChanged: true, NamedChanged: true},
 		Journal: JournalPart{HotReloads: 1, LastDurationMs: 800, GatewayWarns: 1},
 		DNS:     &DNSPart{Domain: "b", OK: false, Ms: 5000},
@@ -109,8 +107,8 @@ func TestSummaryAdd(t *testing.T) {
 		Proxy:   &ProxyPart{OK: false},
 		Res:     ResPart{MihomoRSSMB: 110},
 	})
-	if s.samples != 2 || s.hotReloads != 2 || s.transitions != 3 {
-		t.Errorf("counters: samples=%d reloads=%d transitions=%d", s.samples, s.hotReloads, s.transitions)
+	if s.samples != 2 || s.hotReloads != 2 {
+		t.Errorf("counters: samples=%d reloads=%d", s.samples, s.hotReloads)
 	}
 	if s.reloadDurMax != 800 || s.reloadDurSum != 1400 {
 		t.Errorf("durations: max=%d sum=%d", s.reloadDurMax, s.reloadDurSum)

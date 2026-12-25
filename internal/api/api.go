@@ -251,11 +251,8 @@ func NewServer(deps Deps) *Server {
 	// passive throughput + qualified/in-pool state.
 	mux.HandleFunc("GET /api/nodes/health", s.auth(s.handleNodesHealth))
 
-	// Manual-mode pool surfaces removed: /api/pool/state and
-	// /api/pool/clear-emergency assumed pool_mode=manual semantics. With
-	// auto mode the canonical entry points are /api/status.pool_sizing
-	// (current K), /api/nodes/health (current pool by in_pool:true), and
-	// /api/pool/transitions (audit log).
+	// Pool sizing/status is exposed through /api/status.pool_sizing and
+	// /api/nodes/health (current pool by in_pool:true).
 	mux.HandleFunc("GET /api/pool/terminal", s.auth(s.handlePoolTerminal))
 	// Whole-subnet enumeration (every routing unit + its AI / non-AI egress)
 	// and the per-IP pin write path. See poolnodes.go.
@@ -265,8 +262,6 @@ func NewServer(deps Deps) *Server {
 	// No routing units/buckets reach the console. See terminals_active.go.
 	mux.HandleFunc("GET /api/pool/terminals/active", s.auth(s.handlePoolTerminalsActive))
 	mux.HandleFunc("PUT /api/pool/terminal", s.auth(s.handlePoolTerminalPut))
-	mux.HandleFunc("GET /api/pool/transitions", s.auth(s.handlePoolTransitions))
-	mux.HandleFunc("POST /api/pool/rollback", s.auth(s.handlePoolRollback))
 
 	// Notification subsystem — Lark webhook configuration + local log
 	// inspection + ad-hoc test send.
@@ -447,9 +442,6 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 		resp["sizing_mode"] = s.deps.Cfg.NodeQualify.SizingMode
 		// pool_sizing: K-gating diagnostics. Interpret per sizing_mode above.
 		resp["pool_sizing"] = snap.PoolSizing
-		// 24h pool churn metric — answers "is the system thrashing?"
-		// without scrolling /api/pool/transitions.
-		resp["pool_stability_24h"] = s.deps.NodeScorer.GetStability()
 	}
 	// Static capacity ceiling from the last offline stress test (see
 	// scripts/stress.sh + cfg.capacity). Only surfaced when configured —

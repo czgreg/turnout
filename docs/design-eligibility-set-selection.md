@@ -4,7 +4,7 @@
 日期：2026-08-31
 方法：5 个独立视角（目标/信号/机制/控制论/对抗-迁移）各自从零推演，
 本文是收敛结果 + 收敛者对两处张力的裁决。
-前序：`design-pool-sizing-rejected-v1v2.md`（v1 相对带、v2 绝对门，均被否）。
+前序：[被否决的池大小设计](archive/design-pool-sizing-rejected-v1v2.md)（v1 相对带、v2 绝对门，均被否）。
 
 ---
 
@@ -103,7 +103,7 @@
 - **删除**:fill 后处理"无条件填满到 kTarget"块(`scorer.go:799-826`)、
   preferredSet top-K 排序切(`:650-667`)、fast-evict(`:704-722`)、
   swap_threshold 门(`:728-744`)、poolFillCeiling、computeK 的"目标"语义。
-- 合格集 `E = Qualified(node) ∩ !inQuarantine ∩ (!inTrial || 已在池内)`。
+- 合格集 `E = Qualified(node) ∩ !deadEvicted`（新纳入另过准入质量门，见下方修订）。
   - **2026-09-07 修订**:`(!inTrial || 已在池内)` 这一项已被**准入质量门**
     替换 —— 新纳入需同时满足 `ProbeCount>=min_probes` 且 p95/jitter/fail
     不超过运维既有的 `max_rtt_p95_ms`/`max_jitter_ms`/`max_fail_rate`;
@@ -114,8 +114,8 @@
   - `Qualified` = **现有 `scoreNode` 门原样不动**:5-探针成功平滑
     (`recentOk`,`scorer.go:1234`)+ catastrophic `fail_rate≥0.9`
     (`:1262`)。即"活着且可达,自带 ~2.5min 抗噪"。
-  - `!inQuarantine`(`:656`)、`!inTrial||已在池`(`:664`)两个现有过滤
-    **必须留**:否则 rollback 隔离下一轮被推翻 / 新节点一轮幸运扫入。
+  - `!deadEvicted` 过滤**必须留**；新节点一轮幸运扫入由准入质量门与
+    `readmit_strikes` 拦住。旧的 rollback/quarantine 模块已删除。
 - 唯一"接线"改动:`routingMembers = E`,喂给 `perTerminalMembers`,而非
   top-K(`scorer.go:1079-1085`)。`fb-<ip>=hrwTopN(ip,E,2)`,`perterminal.go`
   完全不动。
@@ -175,8 +175,8 @@ p95 4400+)。三件现成的东西合起来就是答案,无需新机制:
 - `node_qualify.sizing_mode: eligibility | legacy`,默认 legacy,**显式枚举
   校验**、非法值 fail-closed 到 legacy(yaml 非严格解析,打错字会静默跑错)。
   仅在 `case "auto"` 内切(manual + emergency_promote_chain 不受影响)。
-- 合格集必须继承现有 `!inQuarantine && (!inTrial || currentlyInPool)`
-  过滤(`scorer.go:655-668`),否则 rollback 隔离被下一轮推翻。
+- 合格集必须继承现有 `!deadEvicted` 过滤；新节点由准入质量门与
+  `readmit_strikes` 拦住。旧的 rollback/quarantine 模块已删除。
 - **`legacy` 分支在 eligibility 验证通过后删除**——不长期养两个 sizer。
 
 ---

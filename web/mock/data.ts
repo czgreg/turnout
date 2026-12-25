@@ -29,7 +29,6 @@ import type {
   TerminalExitRow,
   TerminalExitsView,
   TerminalPin,
-  Transition,
   Whitelist,
 } from '../src/types';
 
@@ -38,7 +37,6 @@ const SUBNET = '192.168.0.0/16';
 
 const iso = (msAgo: number) => new Date(Date.now() - msAgo).toISOString();
 const MIN = 60_000;
-const HOUR = 60 * MIN;
 
 interface Seed {
   name: string;
@@ -188,14 +186,6 @@ export function status(subs: Subscription[]): Status {
     pool_last_update: iso(4 * MIN),
     sizing_mode: 'eligibility',
     pool_sizing: { k_target: 12, k_current: 12, t_active: 50, tier1_count: 12, supply_limited: false },
-    pool_stability_24h: {
-      window_hours: 24,
-      swap_count: 9,
-      rollback_count: 1,
-      unique_nodes_in: 5,
-      unique_nodes_out: 6,
-      oldest_at: iso(23 * HOUR),
-    },
     capacity: {
       sustained_max_users: 50,
       degraded_max_users: 150,
@@ -314,34 +304,6 @@ export const initialSubs = (): Subscription[] => [
     last_refresh: iso(52 * MIN),
   },
 ];
-
-export function transitions() {
-  const t = (h: number, type: string, added: string[], removed: string[], reason: string, source = 'scorer'): Transition => ({
-    at: iso(h * HOUR),
-    type,
-    added,
-    removed,
-    pool_after: poolMembers().map((n) => n.name),
-    reason,
-    source,
-  });
-  // Oldest first, like the real endpoint.
-  const list: Transition[] = [
-    t(22.5, 'auto_swap', ['atlas/美国 HJ.2x'], ['skyline/🇺🇸 US-East 01'], 'eligibility-set membership change'),
-    t(19.2, 'auto_swap', ['skyline/🇺🇸 US-East 01'], [], 'eligibility-set membership change'),
-    t(16.8, 'emergency_evict', [], ['atlas/美国 HC.2x'], 'fail_rate >= 0.90 sustained 30m0s'),
-    t(12.1, 'auto_swap', ['atlas/美国 HF.2x'], ['skyline/🇺🇸 US-East 02 IPv6'], 'eligibility-set membership change'),
-    t(9.4, 'auto_swap', ['atlas/美国 HB.6x | 专线'], [], 'eligibility-set membership change'),
-    t(9.1, 'rollback', [], ['atlas/美国 HB.6x | 专线'], 'operator rollback (1 step(s))', 'operator_api'),
-    t(5.6, 'auto_swap', ['northwind/US-SJC-BGP-E'], ['skyline/🇺🇸 US-East 01'], 'eligibility-set membership change'),
-    t(2.3, 'auto_swap', ['atlas/美国 IEPL 02 | 专线'], [], 'eligibility-set membership change'),
-    t(0.07, 'auto_swap', [], ['atlas/美国 HA.6x | 专线', 'atlas/美国 HB.6x | 专线'], 'eligibility-set membership change'),
-  ];
-  return {
-    transitions: list,
-    quarantine: { 'atlas/美国 HB.6x | 专线': iso(-50 * MIN) },
-  };
-}
 
 // Deterministic stand-in for HRW: same IP → same pair, like the real renderer.
 export function terminal(ip: string): TerminalAssignment {

@@ -1,8 +1,8 @@
 # 接管救援：从“轮到才发现”改为“持续感知、按期限处理”
 
-状态：方案，未实现。基线是已上线版本 `37990b0`（下文“现行版本”）。目标改为“无感知”以后，本文降为[无感知切换方案](takeover-imperceptible-failover-design.md)的第五层（主备同时不通时的救援），其中的并行探测通道不再建议建设。文中行为描述和测量都针对这个提交，不针对开发分支上未提交的改动。
+状态：方案，未实现；已归档。基线是已上线版本 `37990b0`（下文“现行版本”）。目标改为“无感知”以后，本文降为[无感知切换方案](../takeover-imperceptible-failover-design.md)的第五层（主备同时不通时的救援），其中的并行探测通道不再建议建设。文中行为描述和测量都针对这个提交，不针对开发分支上未提交的改动。
 
-本文只解决一个问题：用户正在用的线路坏了以后，网关要等几分钟才切走。它取代此前两份文档（[救援与故障域方案](takeover-rescue-and-diversity-plan.md)、[服务保障设计](takeover-service-protection-design.md)）中关于救援调度的部分；那两份文档里的其他设计不在本文范围内，也不建议现在做。
+本文只解决一个问题：用户正在用的线路坏了以后，网关要等几分钟才切走。它取代此前两份文档（救援与故障域方案、服务保障设计）中关于救援调度的部分；那两份文档里的其他设计不在本文范围内，也不建议现在做。
 
 ## 1. 结论
 
@@ -30,7 +30,7 @@
 
 现场三次真实故障从首次报错到切换是 276、392、400 秒，其中 85% 到 93% 花在第一段“等待被检查”上。也就是说，超出下限的部分几乎全部来自结构，而不是来自证据规则。
 
-现行版本里造成第一段过长的结构有四处，都在 [`control.go`](../internal/takeover/control.go) 的 `step` 和 `patrol`：
+现行版本里造成第一段过长的结构有四处，都在 [`control.go`](../../internal/takeover/control.go) 的 `step` 和 `patrol`：
 
 | 结构 | 现行行为 | 后果 |
 |---|---|---|
@@ -109,17 +109,17 @@
 | 文件 | 改动 |
 |---|---|
 | `internal/takeover/health.go`（新增） | 健康表（公布观察清单、取到期节点、记录结果、查询证据）、感知循环、打断与唤醒 |
-| [`internal/takeover/control.go`](../internal/takeover/control.go) | `step` 改成救援、义务、维护三段，各自建上下文；`patrol` 换成读表的救援段；旧事务改为每轮在时间片内批量处理；`candidates` 把有失败记录的节点排到最后 |
-| [`internal/takeover/controller.go`](../internal/takeover/controller.go) | 启动感知循环；主循环增加唤醒通道；救援写入后立即再跑一轮；状态里增加感知层的最近一轮时间和观察节点数 |
-| [`internal/takeover/engine.go`](../internal/takeover/engine.go) | 增加走感知专用通道的探测方法 |
-| [`internal/takeover/work.go`](../internal/takeover/work.go) | 删除第 4.3 节列出的调度字段，增加“救援失败后的重试时间” |
-| [`internal/takeover/quality.go`](../internal/takeover/quality.go) | 筛查遇到明确失败时，改为让该节点立即到期（一行） |
-| [`internal/takeover/store.go`](../internal/takeover/store.go) | 加载时校验感知通道数；旧状态没有感知通道的，按需要重新发布处理 |
-| [`internal/mihomo/takeover.go`](../internal/mihomo/takeover.go)、[`takeover_policy.go`](../internal/mihomo/takeover_policy.go) | 渲染感知专用的选择器和本机监听；拓扑里记录感知通道数；容量估算计入 |
-| [`internal/config/takeover.go`](../internal/config/takeover.go) | 分配感知通道端口（建议 32 条，顺延到 11149–11180）并纳入保留端口校验 |
+| [`internal/takeover/control.go`](../../internal/takeover/control.go) | `step` 改成救援、义务、维护三段，各自建上下文；`patrol` 换成读表的救援段；旧事务改为每轮在时间片内批量处理；`candidates` 把有失败记录的节点排到最后 |
+| [`internal/takeover/controller.go`](../../internal/takeover/controller.go) | 启动感知循环；主循环增加唤醒通道；救援写入后立即再跑一轮；状态里增加感知层的最近一轮时间和观察节点数 |
+| [`internal/takeover/engine.go`](../../internal/takeover/engine.go) | 增加走感知专用通道的探测方法 |
+| [`internal/takeover/work.go`](../../internal/takeover/work.go) | 删除第 4.3 节列出的调度字段，增加“救援失败后的重试时间” |
+| [`internal/takeover/quality.go`](../../internal/takeover/quality.go) | 筛查遇到明确失败时，改为让该节点立即到期（一行） |
+| [`internal/takeover/store.go`](../../internal/takeover/store.go) | 加载时校验感知通道数；旧状态没有感知通道的，按需要重新发布处理 |
+| [`internal/mihomo/takeover.go`](../../internal/mihomo/takeover.go)、[`takeover_policy.go`](../../internal/mihomo/takeover_policy.go) | 渲染感知专用的选择器和本机监听；拓扑里记录感知通道数；容量估算计入 |
+| [`internal/config/takeover.go`](../../internal/config/takeover.go) | 分配感知通道端口（建议 32 条，顺延到 11149–11180）并纳入保留端口校验 |
 | `internal/takeover/liveness.go`、`transaction.go`、`publish.go`、`retire.go` | 不改 |
 | 测试 | 把第 6 节的五组回放收进仓库作为回归；新增一组真实引擎隔离测试（见第 8 节） |
-| [`docs/takeover.md`](takeover.md) | 更新运行说明 |
+| [`docs/takeover.md`](../takeover.md) | 更新运行说明 |
 
 配置文件不增加开关。订阅清单、业务分类、DNS、策略路由、防火墙都不涉及。
 
