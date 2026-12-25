@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"testing"
 	"time"
+
+	"github.com/turnout-gateway/turnout-gateway/internal/linestat"
 )
 
 func TestLastReloadDuration(t *testing.T) {
@@ -170,5 +172,52 @@ func TestSummaryPairSameSub(t *testing.T) {
 	}
 	if got := ratio(1, 2); got != "1/2 (50.0%)" {
 		t.Errorf("ratio = %q", got)
+	}
+}
+
+func TestSumLinesCountsOnlyFreshActiveDistress(t *testing.T) {
+	at := time.Date(2026, 12, 25, 18, 0, 0, 0, time.UTC)
+	ls := &linestat.Snapshot{
+		At: at,
+		Groups: map[string]linestat.Group{
+			"fresh": {
+				Distress: &linestat.Distress{Last: at.Add(-5 * time.Second), Count: 3, Destinations: 2},
+			},
+			"at-limit": {
+				Distress: &linestat.Distress{Last: at.Add(-15 * time.Second), Count: 3, Destinations: 2},
+			},
+			"stale": {
+				Distress: &linestat.Distress{Last: at.Add(-15*time.Second - time.Nanosecond), Count: 3, Destinations: 2},
+			},
+			"few-connections": {
+				Distress: &linestat.Distress{Last: at, Count: 2, Destinations: 2},
+			},
+			"few-destinations": {
+				Distress: &linestat.Distress{Last: at, Count: 3, Destinations: 1},
+			},
+			"healthy": {},
+		},
+	}
+	if got := sumLines(ls).Distress; got != 2 {
+		t.Fatalf("distress = %d, want 2", got)
+	}
+}
+
+func TestSumLinesCountsOnlyRecentlyAvoidedMembers(t *testing.T) {
+	at := time.Date(2026, 12, 25, 18, 0, 0, 0, time.UTC)
+	within := at.Add(-30*time.Minute + time.Second)
+	atLimit := at.Add(-30 * time.Minute)
+	old := at.Add(-30*time.Minute - time.Second)
+	ls := &linestat.Snapshot{
+		At: at,
+		Members: map[string]linestat.Member{
+			"recent": {AvoidedAt: &within},
+			"limit":  {AvoidedAt: &atLimit},
+			"old":    {AvoidedAt: &old},
+			"never":  {},
+		},
+	}
+	if got := sumLines(ls).Avoided; got != 1 {
+		t.Fatalf("avoided = %d, want 1", got)
 	}
 }
