@@ -438,6 +438,57 @@ func TestBothMembersFailingRaisesDistress(t *testing.T) {
 	}
 }
 
+// The engine gives a client connection one deadline for all its attempts.
+// When both lines hang, that deadline is what ends the dial.
+func TestDialTimeoutOnBothMembersRaisesDistress(t *testing.T) {
+	for name, altMode := range map[string]int32{"both hang": lineStallDial, "other refuses": lineRefuse} {
+		t.Run(name, func(t *testing.T) {
+			b := newBench(t, testSettings(lineconf.ModeHedge))
+			b.a.mode.Store(lineStallDial)
+			b.b.mode.Store(altMode)
+			for i := int64(1); i <= 3; i++ {
+				ctx, cancel := context.WithTimeout(context.Background(), 400*time.Millisecond)
+				_, err := b.group.DialContext(ctx, b.meta(client))
+				cancel()
+				if err == nil {
+					t.Fatal("dial succeeded with no line answering")
+				}
+				g := b.reg.snapshot().Groups["pair"]
+				if g.BothDead != i || g.Distress == nil || int64(g.Distress.Count) != i {
+					t.Fatalf("after %d timed out connections: %+v %+v", i, g, g.Distress)
+				}
+			}
+			settle()
+			m := b.reg.snapshot().Members
+			if m["A"].DialFails != 3 || m["B"].DialFails != 3 {
+				t.Fatalf("dial failures: A=%d B=%d", m["A"].DialFails, m["B"].DialFails)
+			}
+			if a, bb := b.stat("A"), b.stat("B"); a.dead != 0 || bb.dead != 0 || a.avoided || bb.avoided {
+				t.Fatalf("a failure of both members blamed one: A=%+v B=%+v", a, bb)
+			}
+		})
+	}
+}
+
+func TestCancelledDialIsNotAFailure(t *testing.T) {
+	b := newBench(t, testSettings(lineconf.ModeHedge))
+	b.a.mode.Store(lineStallDial)
+	b.b.mode.Store(lineStallDial)
+	ctx, cancel := context.WithCancel(context.Background())
+	time.AfterFunc(300*time.Millisecond, cancel)
+	if _, err := b.group.DialContext(ctx, b.meta(client)); err == nil {
+		t.Fatal("dial succeeded with no line answering")
+	}
+	settle()
+	s := b.reg.snapshot()
+	if g := s.Groups["pair"]; g.HedgedDials != 1 || g.BothDead != 0 || g.Distress != nil {
+		t.Fatalf("group: %+v %+v", g, g.Distress)
+	}
+	if s.Members["A"].DialFails != 0 || s.Members["B"].DialFails != 0 {
+		t.Fatalf("members: %+v", s.Members)
+	}
+}
+
 func TestOnlyClientsInScopeAreHedged(t *testing.T) {
 	set := testSettings(lineconf.ModeHedge)
 	set.Scope = []netip.Prefix{netip.MustParsePrefix("10.0.0.0/24")}

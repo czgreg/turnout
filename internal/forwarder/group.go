@@ -3,6 +3,7 @@ package forwarder
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"time"
 
 	"github.com/metacubex/mihomo/adapter"
@@ -354,9 +355,18 @@ func (g *lineGroup) hedgeDial(ctx context.Context, md *C.Metadata) (C.Conn, erro
 		case <-timer.C:
 			launch()
 		case <-ctx.Done():
-			// The client is gone or the engine gave up; the engine's own
-			// dial would be cancelled here too.
-			cancelAll()
+			if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+				// Time ran out with no member connected. The attempts share
+				// this deadline and end by themselves; calling them off here
+				// would hide their failures from the members' counts.
+				if launched {
+					g.bothFailed(md)
+				}
+			} else {
+				// The caller no longer wants the connection, which says
+				// nothing about the lines.
+				cancelAll()
+			}
 			drain(pending)
 			return nil, ctx.Err()
 		}
