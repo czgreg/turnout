@@ -251,10 +251,8 @@ func NewServer(deps Deps) *Server {
 	// passive throughput + qualified/in-pool state.
 	mux.HandleFunc("GET /api/nodes/health", s.auth(s.handleNodesHealth))
 
-	// Manual-mode pool surfaces removed: /api/pool/state and
-	// /api/pool/clear-emergency assumed pool_mode=manual semantics. With
-	// auto mode the canonical entry points are /api/status.pool_sizing
-	// (current K), /api/nodes/health (current pool by in_pool:true).
+	// Pool sizing/status is exposed through /api/status.pool_sizing and
+	// /api/nodes/health (current pool by in_pool:true).
 	mux.HandleFunc("GET /api/pool/terminal", s.auth(s.handlePoolTerminal))
 	// Whole-subnet enumeration (every routing unit + its AI / non-AI egress)
 	// and the per-IP pin write path. See poolnodes.go.

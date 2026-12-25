@@ -863,7 +863,6 @@ func (a scorerPoolAdapter) GetSnapshot() watchdog.PoolSnapshot {
 // notify.Event. Severity heuristics:
 //   - evict / exhausted   → urgent (user impact: pool shrunk / cascade)
 //   - promote             → done   (auto-recovery succeeded)
-//   - clear               → info   (operator-driven)
 func emergencyToNotifyEvent(ev nodescorer.EmergencyEvent) notify.Event {
 	sev := notify.SeverityInfo
 	subject := ev.Type
@@ -877,9 +876,6 @@ func emergencyToNotifyEvent(ev nodescorer.EmergencyEvent) notify.Event {
 	case "promote":
 		sev = notify.SeverityDone
 		subject = "promoted from chain: " + ev.Node
-	case "clear":
-		sev = notify.SeverityInfo
-		subject = "operator cleared emergency state"
 	}
 	return notify.Event{
 		Time:     ev.At,

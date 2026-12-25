@@ -137,9 +137,8 @@ type PoolSizingSnapshot struct {
 }
 
 // EmergencyEvent records one auto-eviction or auto-promotion triggered by
-// the emergency_promote_chain machinery in manual mode. Surfaced via
-// /api/pool/state so the operator sees exactly what the system did and
-// why, in lieu of a Push notification (out of scope for this iteration).
+// the emergency_promote_chain machinery in manual mode. Forwarded to the
+// notification hook so the operator sees what the system did and why.
 type EmergencyEvent struct {
 	At     time.Time `json:"at"`
 	Type   string    `json:"type"` // "evict" | "promote" | "exhausted"
@@ -182,10 +181,6 @@ const (
 	// per the design discussion, IP rotation is a detection cost, so
 	// only pay it once degradation is clearly persistent.
 	emergencyEvictAfter = 30 * time.Minute
-
-	// emergencyEventLogMax caps the in-memory event log size; older
-	// events drop off so /api/pool/state stays small.
-	emergencyEventLogMax = 50
 )
 
 // Renderer is the subset of the mihomo renderer used by NodeScorer to
@@ -316,11 +311,9 @@ type Scorer struct {
 	// cfg.EmergencyPromoteChain. yamlBaseline is the snapshot of
 	// cfg.PoolMembers at the time effective was last in sync — used at
 	// startup to detect "ops edited yaml" vs "we drifted via emergency"
-	// (yaml edit resets effective to the new baseline). emergencyEvents
-	// is a recent log surfaced via /api/pool/state.
-	effectivePool   []string
-	yamlBaseline    []string
-	emergencyEvents []EmergencyEvent
+	// (yaml edit resets effective to the new baseline).
+	effectivePool []string
+	yamlBaseline  []string
 
 	// ewma is the per-node smoothed health signal — short window (4h)
 	// drives evict, long window (24h) drives promote. Persisted in the
@@ -866,7 +859,7 @@ func (s *Scorer) score(ctx context.Context) bool {
 		ripe := s.updateHardFailTimers(nodes, time.Now())
 
 		// Apply emergency mutations to s.effectivePool (mutates state).
-		emergencyMutated := s.applyEmergencyEvictions(ripe, candidateSet, time.Now())
+		s.applyEmergencyEvictions(ripe, candidateSet, time.Now())
 
 		// Build newPoolSet from current effective pool. Intersect with
 		// present candidates to match perterm's render-time guard.
@@ -911,7 +904,6 @@ func (s *Scorer) score(ctx context.Context) bool {
 		// Surface yaml baseline as KTarget for /api/status visibility.
 		kTarget = len(s.cfg.PoolMembers)
 		supplyLimited = len(manualSet) < len(s.effectivePool)
-		_ = emergencyMutated // surface via /api/pool/state; reload comes from poolChanged below
 
 	case "auto", "":
 		if s.cfg.SizingMode == "eligibility" {
@@ -938,7 +930,6 @@ func (s *Scorer) score(ctx context.Context) bool {
 			//     outside the pool — they need to prove stability first.
 			//     Already-in-pool trial nodes stay (rotating them out for
 			//     being new defeats the bootstrap path).
-			//   - Quarantine filter: nodes recently rolled-back stay out.
 			//   - Absolute swap threshold: promoting a non-pool candidate
 			//     over a current member requires the candidate's long
 			//     EWMA to be better by >= cfg.SwapThresholdScore. Anti-flap.
@@ -1200,7 +1191,7 @@ func (s *Scorer) score(ctx context.Context) bool {
 				}
 			}
 			// MinPoolSize safety net: if pool is still under floor, admit
-			// trial and quarantined nodes (best available, sorted by EWMA).
+			// trial nodes (best available, sorted by EWMA).
 			// Only Qualified nodes are eligible — catastrophic-fail nodes
 			// (Qualified=false) must never carry traffic.
 			//
@@ -1561,8 +1552,8 @@ func (s *Scorer) score(ctx context.Context) bool {
 
 // eligibilityPoolLocked builds newPoolSet under sizing_mode=eligibility:
 // the routing set is every node that passes the existing liveness gate
-// (Qualified) plus the two admission filters (not quarantined; not a fresh
-// trial node unless already in the pool). No fixed-K target, no ranking cut,
+// (Qualified), is not dead-evicted, and — for new admissions — clears the
+// admission quality gate and ReadmitStrikes. No fixed-K target, no ranking cut,
 // no fast-evict, no swap threshold, no fill-to-K post-pass — so there is no
 // marginal slot for nodes to ping-pong over. See
 // docs/design-eligibility-set-selection.md.
@@ -1626,7 +1617,7 @@ func (s *Scorer) eligibilityPoolLocked(nodes []NodeHealth, newPoolSet map[string
 	}
 	eligible := s.computeEligibleSetLocked(nodes, minPool, now)
 	// Log REFUSALS only, and only for nodes that would otherwise be admissible
-	// (Qualified, not quarantined, not dead-evicted, not already in pool).
+	// (Qualified, not dead-evicted, not already in pool).
 	// Logging every candidate every round would be ~18 lines / 5min of noise;
 	// a refusal is the actionable event — it is the line an operator reads when
 	// asking "why is my new node not carrying traffic yet?". Done here in the
@@ -1637,8 +1628,7 @@ func (s *Scorer) eligibilityPoolLocked(nodes []NodeHealth, newPoolSet map[string
 	// held-out node is pure noise (with pattern discovery surfacing ~24
 	// candidates that is thousands of lines/day). Transition-only logging keeps
 	// the first refusal, and any later change of reason, while staying quiet in
-	// steady state. Recovery (refusal → admitted) is visible via the pool
-	// transition log, so it is not re-logged here.
+	// steady state. Recovery (refusal → admitted) is not re-logged here.
 	//
 	// Done in this mutating path, not in computeEligibleSetLocked, so that
 	// function stays pure for shadow mode.
@@ -1792,7 +1782,7 @@ func (s *Scorer) computeEligibleSetLocked(nodes []NodeHealth, minPool int, now t
 	for i := range nodes {
 		name := nodes[i].Name
 		// One-way door. An INCUMBENT (already carrying traffic) is judged only
-		// on liveness — Qualified, not quarantined, not sustained-dead. A NEW
+		// on liveness — Qualified, not dead-evicted. A NEW
 		// admission additionally has to clear the measured quality bar.
 		//
 		// The asymmetry IS the design: re-judging incumbents on quality every

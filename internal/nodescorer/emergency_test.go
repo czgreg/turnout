@@ -99,6 +99,8 @@ func TestApplyEmergencyEvictions(t *testing.T) {
 
 	// Evict "a". Should promote "x" (first chain entry, in candidates,
 	// not in pool).
+	events := make(chan EmergencyEvent, 4)
+	s.SetEventHook(func(ev EmergencyEvent) { events <- ev })
 	mutated := s.applyEmergencyEvictions([]string{"a"}, candidates, time.Now())
 	if !mutated {
 		t.Fatal("expected mutation")
@@ -111,8 +113,16 @@ func TestApplyEmergencyEvictions(t *testing.T) {
 	}
 
 	// Two emergency events: evict + promote.
-	if len(s.emergencyEvents) != 2 {
-		t.Errorf("emergencyEvents = %d, want 2 (evict, promote)", len(s.emergencyEvents))
+	got := collectEvents(events, 2)
+	if len(got) != 2 {
+		t.Fatalf("events = %d, want 2 (evict, promote)", len(got))
+	}
+	types := map[string]int{}
+	for _, ev := range got {
+		types[ev.Type]++
+	}
+	if types["evict"] != 1 || types["promote"] != 1 {
+		t.Errorf("event types = %v, want one evict and one promote", types)
 	}
 }
 
@@ -136,6 +146,8 @@ func TestPromoteFromChainExhausted(t *testing.T) {
 	s.effectivePool = []string{"a", "b"}
 	cands := map[string]bool{"a": true, "b": true}
 
+	events := make(chan EmergencyEvent, 4)
+	s.SetEventHook(func(ev EmergencyEvent) { events <- ev })
 	mutated := s.applyEmergencyEvictions([]string{"a"}, cands, time.Now())
 	if !mutated {
 		t.Fatal("expected mutation (evict happened even if no promote)")
@@ -148,7 +160,7 @@ func TestPromoteFromChainExhausted(t *testing.T) {
 	}
 	// Should have evict + exhausted events.
 	hasExhausted := false
-	for _, ev := range s.emergencyEvents {
+	for _, ev := range collectEvents(events, 2) {
 		if ev.Type == "exhausted" {
 			hasExhausted = true
 		}
@@ -166,11 +178,9 @@ func TestReconcileBaselineYamlChange(t *testing.T) {
 	// (b replaced y). yamlBaseline was the old set ["a", "b", "y"].
 	s.yamlBaseline = []string{"a", "b", "y"}
 	s.effectivePool = []string{"a", "b", "x"}
-	s.emergencyEvents = []EmergencyEvent{{Type: "evict"}}
 
 	// Now ops edits yaml to [a, b, x] — reconcile should adopt new
-	// baseline AND drop emergency state (because the new baseline
-	// matches what was effective).
+	// baseline and reset effective to it.
 	s.reconcileBaseline([]string{"a", "b", "x"})
 	if !contains(s.yamlBaseline, "x") {
 		t.Errorf("yamlBaseline after reconcile: %v", s.yamlBaseline)
@@ -179,9 +189,6 @@ func TestReconcileBaselineYamlChange(t *testing.T) {
 	expected := []string{"a", "b", "x"}
 	if !setEq(s.effectivePool, expected) {
 		t.Errorf("effective after reconcile: %v, want %v", s.effectivePool, expected)
-	}
-	if len(s.emergencyEvents) != 0 {
-		t.Errorf("emergencyEvents should be cleared on yaml change, got %d", len(s.emergencyEvents))
 	}
 }
 
@@ -198,90 +205,8 @@ func TestReconcileBaselineFirstStartup(t *testing.T) {
 	}
 }
 
-// TestClearEmergencyRevertsAndResetsTimers verifies the operator's
-// "I've handled it" path: ClearEmergency reverts effective to baseline +
-// resets all hard-fail timers + records a clear event.
-func TestClearEmergencyRevertsAndResetsTimers(t *testing.T) {
-	s := newTestScorer(emergencyCfg([]string{"a", "b"}, nil))
-	s.renderer = &emergencyTestRenderer{path: t.TempDir() + "/cfg.yaml"}
-	s.yamlBaseline = []string{"a", "b"}
-	s.effectivePool = []string{"a", "x"} // drifted via emergency
-	addStateNode(s, "a").hardFailStart = time.Now().Add(-10 * time.Minute)
-	addStateNode(s, "b")
-
-	s.ClearEmergency()
-	if !setEq(s.effectivePool, []string{"a", "b"}) {
-		t.Errorf("effective after clear: %v, want [a b]", s.effectivePool)
-	}
-	if !s.state["a"].hardFailStart.IsZero() {
-		t.Error("a's hardFailStart should be zero after clear")
-	}
-	hasClear := false
-	for _, ev := range s.emergencyEvents {
-		if ev.Type == "clear" {
-			hasClear = true
-		}
-	}
-	if !hasClear {
-		t.Error("expected 'clear' event")
-	}
-}
-
-// TestClearEmergencyIdempotent: when effective == baseline AND no
-// hard-fail timer is active, ClearEmergency must be a true no-op —
-// no event recorded, no state mutation. This was a 2026-06-09 fix
-// after a test run accidentally wrote a "clear" event into a clean
-// state, which is operationally noise.
-func TestClearEmergencyIdempotent(t *testing.T) {
-	s := newTestScorer(emergencyCfg([]string{"a", "b"}, nil))
-	s.renderer = &emergencyTestRenderer{path: t.TempDir() + "/cfg.yaml"}
-	s.yamlBaseline = []string{"a", "b"}
-	s.effectivePool = []string{"a", "b"} // already in sync
-	addStateNode(s, "a")                   // no hardFailStart
-	addStateNode(s, "b")
-	priorEvents := len(s.emergencyEvents)
-
-	s.ClearEmergency()
-
-	if len(s.emergencyEvents) != priorEvents {
-		t.Errorf("expected no new event when state was already clean, got %d new",
-			len(s.emergencyEvents)-priorEvents)
-	}
-}
-
-// TestClearEmergencyNotIdempotentWhenTimerActive: when a hard-fail timer
-// is ticking, ClearEmergency must reset it (so the node gets a fresh
-// 30-min grace period) AND record a clear event so the operator sees
-// that timers were touched. This is the explicit "I'm canceling the
-// auto-evict path for this node" signal.
-func TestClearEmergencyNotIdempotentWhenTimerActive(t *testing.T) {
-	s := newTestScorer(emergencyCfg([]string{"a", "b"}, nil))
-	s.renderer = &emergencyTestRenderer{path: t.TempDir() + "/cfg.yaml"}
-	s.yamlBaseline = []string{"a", "b"}
-	s.effectivePool = []string{"a", "b"} // in sync...
-	st := addStateNode(s, "a")
-	st.hardFailStart = time.Now().Add(-10 * time.Minute) // ...but a timer is running
-	addStateNode(s, "b")
-
-	s.ClearEmergency()
-
-	if !s.state["a"].hardFailStart.IsZero() {
-		t.Error("hardFailStart should be cleared")
-	}
-	hasClear := false
-	for _, ev := range s.emergencyEvents {
-		if ev.Type == "clear" {
-			hasClear = true
-		}
-	}
-	if !hasClear {
-		t.Error("expected a clear event when timer was active")
-	}
-}
-
 // emergencyTestRenderer is a minimal Renderer for tests that need
-// Path() (e.g. ClearEmergency triggers saveStateLocked which needs
-// renderer.Path()).
+// Path() (saveStateLocked needs renderer.Path()).
 type emergencyTestRenderer struct{ path string }
 
 func (r *emergencyTestRenderer) RenderWithQualifiedNodes(_ []subscribe.Outbound, _ []string) ([]byte, error) {
@@ -317,4 +242,18 @@ func setEq(a, b []string) bool {
 		}
 	}
 	return true
+}
+
+func collectEvents(ch <-chan EmergencyEvent, n int) []EmergencyEvent {
+	out := make([]EmergencyEvent, 0, n)
+	deadline := time.After(time.Second)
+	for len(out) < n {
+		select {
+		case ev := <-ch:
+			out = append(out, ev)
+		case <-deadline:
+			return out
+		}
+	}
+	return out
 }

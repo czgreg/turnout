@@ -21,17 +21,16 @@ type persistedState struct {
 // stateFileV3 is the on-disk format v3 — wraps v2's per-node + emergency
 // state and adds the EWMA map and default-pool membership. v2 files
 // auto-upgrade in place on the next save. Older files that still contain
-// retired fields (e.g. transitions / rollback_quarantine) ignore them on
-// load and drop them on the next save. The EWMA map is optional — older
+// retired fields (e.g. transitions / rollback_quarantine / emergency_events)
+// ignore them on load and drop them on the next save. The EWMA map is optional — older
 // files without it just start with empty EWMAs, which behaves like "no
 // signal yet" until probes accumulate.
 type stateFileV3 struct {
-	Version         int                       `json:"version"`
-	Nodes           map[string]persistedState `json:"nodes"`
-	EffectivePool   []string                  `json:"effective_pool,omitempty"`
-	YamlBaseline    []string                  `json:"yaml_baseline,omitempty"`
-	EmergencyEvents []EmergencyEvent          `json:"emergency_events,omitempty"`
-	EWMA            map[string]*nodeEWMA      `json:"ewma,omitempty"`
+	Version       int                       `json:"version"`
+	Nodes         map[string]persistedState `json:"nodes"`
+	EffectivePool []string                  `json:"effective_pool,omitempty"`
+	YamlBaseline  []string                  `json:"yaml_baseline,omitempty"`
+	EWMA          map[string]*nodeEWMA      `json:"ewma,omitempty"`
 	// PoolSet is the current default-pool membership. Persisted so the anti-flap
 	// hysteresis state survives a restart: without it, loadState leaves
 	// s.poolSet empty and the next round runs the bootstrap path
@@ -46,11 +45,10 @@ type stateFileV3 struct {
 // container that also persists emergency-mode state. v1 (a bare
 // map[string]persistedState) is loaded transparently.
 type stateFileV2 struct {
-	Version         int                       `json:"version"`
-	Nodes           map[string]persistedState `json:"nodes"`
-	EffectivePool   []string                  `json:"effective_pool,omitempty"`
-	YamlBaseline    []string                  `json:"yaml_baseline,omitempty"`
-	EmergencyEvents []EmergencyEvent          `json:"emergency_events,omitempty"`
+	Version       int                       `json:"version"`
+	Nodes         map[string]persistedState `json:"nodes"`
+	EffectivePool []string                  `json:"effective_pool,omitempty"`
+	YamlBaseline  []string                  `json:"yaml_baseline,omitempty"`
 }
 
 // stateFile returns the JSON path in the same directory as the config file
@@ -93,7 +91,6 @@ func (s *Scorer) loadState() {
 			}
 			s.effectivePool = append([]string(nil), v3.EffectivePool...)
 			s.yamlBaseline = append([]string(nil), v3.YamlBaseline...)
-			s.emergencyEvents = append([]EmergencyEvent(nil), v3.EmergencyEvents...)
 			if v3.EWMA != nil {
 				s.ewma = copyEWMA(v3.EWMA)
 			}
@@ -113,7 +110,6 @@ func (s *Scorer) loadState() {
 			slog.Info("nodescorer: restored state v3",
 				"nodes", len(v3.Nodes),
 				"effective_pool", len(s.effectivePool),
-				"events", len(s.emergencyEvents),
 				"pool_set", len(s.poolSet))
 			return
 		}
@@ -132,11 +128,9 @@ func (s *Scorer) loadState() {
 			}
 			s.effectivePool = append([]string(nil), v2.EffectivePool...)
 			s.yamlBaseline = append([]string(nil), v2.YamlBaseline...)
-			s.emergencyEvents = append([]EmergencyEvent(nil), v2.EmergencyEvents...)
 			slog.Info("nodescorer: restored state v2 (will upgrade to v3 on next save)",
 				"nodes", len(v2.Nodes),
-				"effective_pool", len(s.effectivePool),
-				"events", len(s.emergencyEvents))
+				"effective_pool", len(s.effectivePool))
 			return
 		}
 	}
@@ -241,13 +235,12 @@ func (s *Scorer) saveStateLocked() {
 	sort.Strings(poolSet) // stable on-disk order for clean diffs
 
 	v3 := stateFileV3{
-		Version:         3,
-		Nodes:           nodes,
-		EffectivePool:   append([]string(nil), s.effectivePool...),
-		YamlBaseline:    append([]string(nil), s.yamlBaseline...),
-		EmergencyEvents: append([]EmergencyEvent(nil), s.emergencyEvents...),
-		EWMA:            copyEWMA(s.ewma),
-		PoolSet:         poolSet,
+		Version:       3,
+		Nodes:         nodes,
+		EffectivePool: append([]string(nil), s.effectivePool...),
+		YamlBaseline:  append([]string(nil), s.yamlBaseline...),
+		EWMA:          copyEWMA(s.ewma),
+		PoolSet:       poolSet,
 	}
 
 	data, err := json.MarshalIndent(v3, "", "  ")

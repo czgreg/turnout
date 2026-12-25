@@ -73,7 +73,7 @@ incumbent（s.poolSet[name]） → 照旧准入，不设质量门
                               && FailRate <= MaxFailRate
 ```
 
-`!inQuarantine` 和 `!deadEvicted` 两个既有过滤**不动**。
+`!deadEvicted` 这个既有过滤**不动**。
 floor / cold-start 旁路**完全不动**——低于 `min_pool_size` 时可用性必须
 压过质量，这部分已经正确且 load-bearing。
 
@@ -111,8 +111,7 @@ floor / cold-start 旁路**完全不动**——低于 `min_pool_size` 时可用�
   不沾。
 - §3.2 那句"不新建 RTT 门"针对的是**资格门（持续）**。本方案不改
   `scoreNode` 的 `Qualified`，只加一道**准入门（一次性）**。二者是不同
-  的决策点，文档原文的 `E = Qualified ∩ !inQuarantine ∩ (!inTrial || 已在池)`
-  里那个 `(!inTrial || 已在池)` 正是被替换的项——替换的是**同一个位置的
+  的决策点，文档原文里 `(!inTrial || 已在池)` 那一项正是被替换的项——替换的是**同一个位置的
   同一个职责**，不是新增一层。
 
 实现时同步在 `design-eligibility-set-selection.md` §3.1/§3.2 加一段指向

@@ -17,7 +17,6 @@
 //   - cfg.PoolMembers          = ops baseline from yaml (immutable per-deploy)
 //   - s.yamlBaseline           = snapshot of PoolMembers when effective last in sync
 //   - s.effectivePool          = current pool (= baseline ± emergency mutations)
-//   - s.emergencyEvents        = audit log surfaced via /api/pool/state
 //
 // On startup: if cfg.PoolMembers != s.yamlBaseline, ops edited yaml →
 // reset s.effectivePool to the new baseline (yaml change wins). Otherwise
@@ -55,9 +54,6 @@ func (s *Scorer) reconcileBaseline(yamlMembers []string) {
 		"old_baseline", s.yamlBaseline, "new_baseline", baseline)
 	s.yamlBaseline = baseline
 	s.effectivePool = append([]string(nil), baseline...)
-	// Drop events that referenced the old baseline; they're no longer
-	// actionable — the new yaml represents a fresh ops decision.
-	s.emergencyEvents = nil
 }
 
 // updateHardFailTimers walks each scored node and toggles its
@@ -194,16 +190,11 @@ func (s *Scorer) promoteFromChain(candidates, skip map[string]bool) string {
 	return ""
 }
 
-// recordEmergencyEvent appends to the in-memory event log, capped at
-// emergencyEventLogMax. CALLER MUST HOLD s.mu. Fires the eventHook
-// callback (if set) so the notification subsystem can forward the
-// event to Lark + the JSONL log without the scorer importing the
-// notify package directly.
+// recordEmergencyEvent fires the eventHook callback (if set) so the
+// notification subsystem can forward the event to Lark + the JSONL log
+// without the scorer importing the notify package directly.
+// CALLER MUST HOLD s.mu.
 func (s *Scorer) recordEmergencyEvent(ev EmergencyEvent) {
-	s.emergencyEvents = append(s.emergencyEvents, ev)
-	if len(s.emergencyEvents) > emergencyEventLogMax {
-		s.emergencyEvents = s.emergencyEvents[len(s.emergencyEvents)-emergencyEventLogMax:]
-	}
 	if s.eventHook != nil {
 		// Run hook on a goroutine so it can't deadlock against s.mu —
 		// recordEmergencyEvent is always called under the scorer lock,
@@ -220,88 +211,6 @@ func (s *Scorer) SetEventHook(h func(EmergencyEvent)) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.eventHook = h
-}
-
-// PoolState is the externalized view of the manual-mode pool state,
-// surfaced via GET /api/pool/state. Lets ops see exactly what's in the
-// routing pool right now, what the yaml says it should be, and the
-// recent emergency events that drove any divergence.
-type PoolState struct {
-	Mode            string           `json:"mode"`             // "manual" | "auto" | other
-	YamlBaseline    []string         `json:"yaml_baseline"`    // cfg.PoolMembers (sorted)
-	EffectivePool   []string         `json:"effective_pool"`   // currently routing
-	Diverged        bool             `json:"diverged"`         // effective != baseline
-	PromoteChain    []string         `json:"promote_chain"`    // cfg.EmergencyPromoteChain
-	EmergencyEvents []EmergencyEvent `json:"emergency_events"` // recent log, oldest-first
-}
-
-// GetPoolState returns the current externalized pool state. Safe to
-// call concurrently — takes a read lock.
-func (s *Scorer) GetPoolState() PoolState {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	baseline := append([]string(nil), s.cfg.PoolMembers...)
-	sort.Strings(baseline)
-	effective := append([]string(nil), s.effectivePool...)
-	sort.Strings(effective)
-	return PoolState{
-		Mode:            s.cfg.PoolMode,
-		YamlBaseline:    baseline,
-		EffectivePool:   effective,
-		Diverged:        !stringSliceEqual(baseline, effective),
-		PromoteChain:    append([]string(nil), s.cfg.EmergencyPromoteChain...),
-		EmergencyEvents: append([]EmergencyEvent(nil), s.emergencyEvents...),
-	}
-}
-
-// ClearEmergency reverts the effective pool to the yaml baseline,
-// dropping all emergency mutations + the event log. The next scoring
-// round detects the change and triggers exactly one hot-reload to push
-// the reverted pool to mihomo. ops calls this after diagnosing why a
-// node hard-failed and either fixing the upstream issue or accepting
-// that the node is gone (and editing yaml to reflect the new baseline).
-//
-// Idempotent: when there's nothing to clear (effective already equals
-// baseline AND no node is currently hard-failing), returns without
-// recording an event or resetting timers — calling clear-emergency in
-// a steady state should be a true no-op, not a noise generator.
-func (s *Scorer) ClearEmergency() {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if len(s.cfg.PoolMembers) == 0 {
-		return
-	}
-	baseline := append([]string(nil), s.cfg.PoolMembers...)
-	sort.Strings(baseline)
-
-	// Detect actual divergence: effective != baseline OR any node has an
-	// active hard-fail timer ticking. If neither, this call is a no-op.
-	effectiveSorted := append([]string(nil), s.effectivePool...)
-	sort.Strings(effectiveSorted)
-	hasActiveTimer := false
-	for _, st := range s.state {
-		if !st.hardFailStart.IsZero() {
-			hasActiveTimer = true
-			break
-		}
-	}
-	if stringSliceEqual(effectiveSorted, baseline) && !hasActiveTimer {
-		return
-	}
-
-	s.effectivePool = append([]string(nil), s.cfg.PoolMembers...)
-	s.yamlBaseline = baseline
-	s.recordEmergencyEvent(EmergencyEvent{
-		At:     time.Now(),
-		Type:   "clear",
-		Reason: "operator cleared emergency state via /api/pool/clear-emergency",
-	})
-	// Reset hard-fail timers so a still-flapping node gets a fresh
-	// 30-min grace period before re-eviction.
-	for _, st := range s.state {
-		st.hardFailStart = time.Time{}
-	}
-	s.saveStateLocked()
 }
 
 // stringSliceEqual reports whether two sorted []string are equal.

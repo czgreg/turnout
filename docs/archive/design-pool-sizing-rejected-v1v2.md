@@ -1,6 +1,6 @@
 # 设计：收敛式池大小（Convergent Pool Sizing）— design Z
 
-状态：**草案 v3（design Z），六路评审后定稿。生产未改动一行。**
+状态：**草案 v3（design Z），六路评审后定稿；已归档。生产未改动一行。**
 日期：2026-08-31
 作者：运维 / nodescorer 重设计
 目标读者：nodescorer 维护者、92 运维
